@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0b1f33;
+    font-family: var(--font-sans);
+    touch-action: none;
+  }
+
+  button:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid #f4c97a;
+    outline-offset: 2px;
+  }
+}
+
+.hud-text-shadow {
+  text-shadow: 0 1px 10px rgba(3, 12, 24, 0.88), 0 0 3px rgba(3, 12, 24, 0.92);
+}
+
+.title-text-shadow {
+  text-shadow: 0 2px 24px rgba(4, 15, 28, 0.55), 0 1px 4px rgba(4, 15, 28, 0.65);
+}

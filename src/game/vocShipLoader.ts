@@ -162,8 +162,14 @@ export function loadVocShipModel(
 
     const cached = getPreloadedGlbBuffer(VOC_SHIP_CONFIG.modelUrl);
     if (cached) {
-      if (onProgress) onProgress(100);
-      loader.parse(cached, '', handleLoaded, (err) => reject(err));
+      queueMicrotask(() => {
+        if (onProgress) onProgress(100);
+        try {
+          loader.parse(cached, '', handleLoaded, (err) => reject(err));
+        } catch (err) {
+          reject(err);
+        }
+      });
     } else {
       loader.load(
         VOC_SHIP_CONFIG.modelUrl,

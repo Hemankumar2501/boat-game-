@@ -196,6 +196,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const container = mountRef.current;
     if (!container) return;
 
+    let disposed = false;
+
     const webgl = probeWebGL();
     if (!webgl.available) {
       setUseFallback2D(true);
@@ -334,7 +336,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       shipLoadDone = true;
       iceLoadDone = true;
       notifyReadyIfDone();
-    }, 6000);
+    }, 15000);
 
     setShipLoadPct(0);
     setShipLoadError(null);
@@ -357,7 +359,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
         shipLoadDone = true;
         notifyReadyIfDone();
       })
-      .catch(() => {
+      .catch((err) => {
+        console.error('[VOC Ship] Failed to load model:', err);
         if (!disposed) {
           setShipLoadPct(null);
           setShipLoadError('Could not load Dutch VOC ship GLB; using default launch.');
@@ -385,7 +388,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
           iceLoadDone = true;
           notifyReadyIfDone();
         })
-        .catch(() => {
+        .catch((err) => {
+          console.error('[Ice Creature] Failed to load model:', err);
           iceLoadDone = true;
           notifyReadyIfDone();
         });
@@ -758,7 +762,6 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
     // Sync software-WebGL paced frame loop per threejs skill
     let frameId = 0;
-    let disposed = false;
     let lastNow = performance.now();
 
     function afterDraw(cb: () => void) {

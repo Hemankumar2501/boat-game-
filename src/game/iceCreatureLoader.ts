@@ -186,8 +186,14 @@ export function loadIceCreatureModel(
 
     const cached = getPreloadedGlbBuffer(ICE_CREATURE_CONFIG.modelUrl);
     if (cached) {
-      if (onProgress) onProgress(100);
-      loader.parse(cached, '', handleLoaded, (err) => reject(err));
+      queueMicrotask(() => {
+        if (onProgress) onProgress(100);
+        try {
+          loader.parse(cached, '', handleLoaded, (err) => reject(err));
+        } catch (err) {
+          reject(err);
+        }
+      });
     } else {
       loader.load(
         ICE_CREATURE_CONFIG.modelUrl,

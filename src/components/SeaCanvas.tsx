@@ -3,6 +3,23 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { playCombatEventsAudio } from '../audio/combatAudioBridge';
 import {
+  applyEase,
+  buildCutsceneSnapshot,
+  clampCameraSafe,
+  drainCineEvents,
+  drainGameEvents,
+  sampleCutsceneCamera,
+  stepCutscene,
+  TYPEWRITER_CHARS_PER_SEC,
+  updateSkipHold,
+} from '../cinematics/engine/cutsceneEngine';
+import type {
+  CameraSample,
+  CutscenePlayer,
+  CutsceneSnapshot,
+  GameEvent,
+} from '../cinematics/engine/types';
+import {
   ATMOSPHERE_PRESETS,
   computeSunDirection,
   createSkySystem,
@@ -86,7 +103,11 @@ export interface SeaCanvasProps {
   muted: boolean;
   shakeScale: number;
   inputRouterRef: React.MutableRefObject<InputRouter | null>;
+  cutscenePlayerRef?: React.MutableRefObject<CutscenePlayer>;
+  cutsceneSkipHoldRef?: React.MutableRefObject<boolean>;
   onHudUpdate: (snapshot: HudSnapshot) => void;
+  onCutsceneSnapshot?: (snapshot: CutsceneSnapshot) => void;
+  onCutsceneGameEvents?: (events: GameEvent[]) => void;
   onAimLockChange?: (locked: boolean) => void;
   onCombatStateChange?: (monsterActive: boolean, boatSunk: boolean) => void;
   onPerfUpdate?: (snapshot: PerfSnapshot) => void;
@@ -146,6 +167,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
   const callbacksRef = useRef({
     onHudUpdate: props.onHudUpdate,
+    onCutsceneSnapshot: props.onCutsceneSnapshot,
+    onCutsceneGameEvents: props.onCutsceneGameEvents,
     onAimLockChange: props.onAimLockChange,
     onCombatStateChange: props.onCombatStateChange,
     onPerfUpdate: props.onPerfUpdate,
@@ -183,6 +206,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
   useEffect(() => {
     callbacksRef.current = {
       onHudUpdate: props.onHudUpdate,
+      onCutsceneSnapshot: props.onCutsceneSnapshot,
+      onCutsceneGameEvents: props.onCutsceneGameEvents,
       onAimLockChange: props.onAimLockChange,
       onCombatStateChange: props.onCombatStateChange,
       onPerfUpdate: props.onPerfUpdate,
@@ -441,6 +466,24 @@ export function SeaCanvas(props: SeaCanvasProps) {
     let hudAccum = 0;
     let lastTitleOrbitAngle = 0.52;
     let camInitialized = false;
+    let lastCineShotIndex = -1;
+    let lastSpokenChars = 0;
+    let cineWasVisible = false;
+    const _cineSample: CameraSample = {
+      position: [0, 7, 22],
+      lookAt: [0, 3, -8],
+      fov: 52,
+      shake: 0,
+      anchor: 'ship',
+      overlay: 'none',
+      memoryStage: undefined,
+      shipRollBias: 0,
+    };
+    const _safeCamOut: [number, number, number] = [0, 7, 22];
+    const _cineHandoverPos = new THREE.Vector3();
+    const _cineHandoverLook = new THREE.Vector3();
+    const _cineWorldPos = new THREE.Vector3();
+    const _cineWorldLook = new THREE.Vector3();
 
     // Smoothly interpolated live atmosphere & sea scalars
     let curAmp = initialSea.amplitudeScale;
@@ -818,7 +861,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
             foamBias: curFoamBias,
           };
 
-          if (router) {
+          if (curState === 'cutscene') {
+            // Safe autopilot steering during cutscenes; player cannot take damage
+            liveInput.throttle = 0.72;
+            liveInput.steer = 0;
+            liveInput.boost = false;
+            liveInput.brace = false;
+          } else if (router) {
             sampleHeldControls(router.keys, router.touch, curState, liveInput);
           } else {
             liveInput.throttle = 0;
@@ -831,6 +880,9 @@ export function SeaCanvas(props: SeaCanvasProps) {
           latestWindDirZ = weatherEffects.windDirZ;
 
           stepBoatPhysics(boat, liveInput, simTime, fixedDt, stepSeaPreset, weatherEffects);
+          if (curState === 'cutscene' && _cineSample.shipRollBias !== 0) {
+            boat.roll += (_cineSample.shipRollBias - boat.roll) * Math.min(1, fixedDt * 3.5);
+          }
 
           if (combat.phase !== 'inactive') {
             monsterVisuals.getMouthWorldPos(_mouthWorldOut);
@@ -848,10 +900,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
           const bowChargeHeld =
             isPlayable && (keyBowChargeActive || mouseBowChargeActive);
 
-          const combatEvents = stepCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd, {
-            repairHeld,
-            bowChargeHeld,
-          });
+          const combatEvents =
+            curState === 'cutscene'
+              ? []
+              : stepCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd, {
+                  repairHeld,
+                  bowChargeHeld,
+                });
           if (combatEvents.length > 0) {
             playCombatEventsAudio(audio, combatEvents);
             monsterVisuals.update(
@@ -1142,11 +1197,164 @@ export function SeaCanvas(props: SeaCanvasProps) {
         orbitPitch = THREE.MathUtils.damp(orbitPitch, 0, 1.35, dt);
       }
 
+      // Step cutscene engine (even after END_CUTSCENE so letterbox bars ease out smoothly)
+      const cinePlayer = props.cutscenePlayerRef?.current;
+      let cineCameraActive = false;
+      if (cinePlayer) {
+        if (curState === 'cutscene' && cinePlayer.active) {
+          const escHeld = (router?.keys.has('Escape') ?? false) || (props.cutsceneSkipHoldRef?.current ?? false);
+          updateSkipHold(cinePlayer, escHeld, rawDt);
+        }
+        stepCutscene(cinePlayer, rawDt);
+
+        const cEvents = drainCineEvents(cinePlayer);
+        for (const cev of cEvents) {
+          if (cev.type === 'sound') {
+            if (cev.data === 'opening_bell') audio.playOpeningBell(false);
+            else if (cev.data === 'opening_bell_soft') audio.playOpeningBell(true);
+            else if (cev.data === 'chain_snap') audio.playChainSnap();
+            else if (cev.data === 'bell_drop_splash') audio.playSplash(0.85);
+            else if (cev.data === 'horn') audio.playHorn();
+            else if (cev.data === 'gull_cry') audio.playGullCry();
+          } else if (cev.type === 'silence') {
+            audio.setCutsceneSilence(Boolean(cev.data));
+          } else if (cev.type === 'time' && typeof cev.data === 'string') {
+            callbacksRef.current.onCutsceneGameEvents?.([{ type: 'set_time', data: { time: cev.data } }]);
+          } else if (cev.type === 'weather' && typeof cev.data === 'string') {
+            callbacksRef.current.onCutsceneGameEvents?.([{ type: 'set_weather', data: { weather: cev.data } }]);
+          }
+        }
+
+        const gEvents = drainGameEvents(cinePlayer);
+        if (gEvents.length > 0) {
+          audio.setCutsceneSilence(false);
+          callbacksRef.current.onCutsceneGameEvents?.(gEvents);
+        }
+
+        if (cinePlayer.active && cinePlayer.cutscene) {
+          cineCameraActive = true;
+          audio.setCutsceneSilence(cinePlayer.silenceActive);
+
+          const shot = cinePlayer.cutscene.shots[cinePlayer.shotIndex];
+          if (cinePlayer.shotIndex !== lastCineShotIndex) {
+            lastCineShotIndex = cinePlayer.shotIndex;
+            lastSpokenChars = 0;
+          }
+          if (shot?.line && !cinePlayer.paused) {
+            const curChars = Math.min(
+              shot.line.text.length,
+              Math.floor(cinePlayer.shotTime * TYPEWRITER_CHARS_PER_SEC),
+            );
+            if (curChars > lastSpokenChars) {
+              const ch = shot.line.text[curChars - 1];
+              if (ch && ch !== ' ') {
+                audio.playVoiceBlip(shot.line.who, shot.line.mood);
+              }
+              lastSpokenChars = curChars;
+            }
+          }
+        } else {
+          lastCineShotIndex = -1;
+          audio.setCutsceneSilence(false);
+        }
+
+        const cineVisibleNow = cinePlayer.active || cinePlayer.barProgress > 0.005;
+        if (cineVisibleNow || cineWasVisible) {
+          cineWasVisible = cineVisibleNow;
+          callbacksRef.current.onCutsceneSnapshot?.(buildCutsceneSnapshot(cinePlayer));
+        }
+      }
+
       // Compute camera choreography based on state, CameraMode & vessel scale
       const isVoc = vocShip !== null;
       const isPortrait = camera.aspect < 0.85;
       let targetFov = isPortrait ? 60 : 52;
-      if (curState === 'title') {
+      if (cineCameraActive && cinePlayer && cinePlayer.cutscene) {
+        sampleCutsceneCamera(cinePlayer, _cineSample);
+        const sinB = Math.sin(boat.heading);
+        const cosB = Math.cos(boat.heading);
+
+        // Compute world chase target for seamless zero-pop Shot 7 handover
+        const speedNorm = Math.min(1.4, Math.abs(boat.speed) / 14);
+        const chaseDist = (isVoc ? (isPortrait ? 26.0 : 21.8) : (isPortrait ? 14.2 : 11.4)) + speedNorm * 2.8;
+        const chaseElev = (isVoc ? (isPortrait ? 8.6 : 7.0) : (isPortrait ? 4.8 : 3.9)) + speedNorm * 0.5;
+        _cineHandoverPos.set(
+          boat.x + sinB * chaseDist,
+          Math.max(boat.y + 2.2, boat.y + chaseElev),
+          boat.z + cosB * chaseDist,
+        );
+        _cineHandoverLook.set(
+          boat.x - sinB * (isVoc ? 8.5 : 6.2),
+          boat.y + (isVoc ? 3.4 : isPortrait ? 0.8 : 1.3),
+          boat.z - cosB * (isVoc ? 8.5 : 6.2),
+        );
+        const chaseFov = (isPortrait ? 58 : 54) + speedNorm * 6.5;
+
+        if (_cineSample.anchor === 'chase_handover') {
+          const shot = cinePlayer.cutscene.shots[cinePlayer.shotIndex];
+          const u = shot.duration > 0 ? Math.min(1, cinePlayer.shotTime / shot.duration) : 1;
+          const easeT = applyEase(u, shot.camera.ease ?? 'inOut');
+          const [fx, fy, fz] = shot.camera.from;
+          const [lx, ly, lz] = shot.camera.lookFrom;
+          _cineWorldPos.set(
+            boat.x + fx * cosB + fz * sinB,
+            boat.y + fy,
+            boat.z - fx * sinB + fz * cosB,
+          );
+          _cineWorldLook.set(
+            boat.x + lx * cosB + lz * sinB,
+            boat.y + ly,
+            boat.z - lx * sinB + lz * cosB,
+          );
+          _desiredCamPos.lerpVectors(_cineWorldPos, _cineHandoverPos, easeT);
+          _desiredLookAt.lerpVectors(_cineWorldLook, _cineHandoverLook, easeT);
+          const fovStart = shot.camera.fov?.[0] ?? 50;
+          targetFov = fovStart + (chaseFov - fovStart) * easeT;
+        } else {
+          const [px, py, pz] = _cineSample.position;
+          const [lx, ly, lz] = _cineSample.lookAt;
+          if (_cineSample.anchor === 'world') {
+            _desiredCamPos.set(px, py, pz);
+            _desiredLookAt.set(lx, ly, lz);
+          } else {
+            _desiredCamPos.set(
+              boat.x + px * cosB + pz * sinB,
+              boat.y + py,
+              boat.z - px * sinB + pz * cosB,
+            );
+            _desiredLookAt.set(
+              boat.x + lx * cosB + lz * sinB,
+              boat.y + ly,
+              boat.z - lx * sinB + lz * cosB,
+            );
+          }
+          targetFov = _cineSample.fov;
+        }
+
+        // Camera safety clamp: never underwater, never inside the ship bounding box!
+        const waveAtCam = THREE.MathUtils.lerp(
+          boat.y - 0.5,
+          boat.y + curAmp * 1.4,
+          0.5,
+        );
+        clampCameraSafe(
+          _desiredCamPos.x,
+          _desiredCamPos.y,
+          _desiredCamPos.z,
+          waveAtCam,
+          boat.x,
+          boat.y,
+          boat.z,
+          boat.heading,
+          _safeCamOut,
+        );
+        _desiredCamPos.set(_safeCamOut[0], _safeCamOut[1], _safeCamOut[2]);
+
+        // Snap directly so hard cuts (e.g. Shot 5 morning smash cut) are instant and Shot 7 handover matches Chase 1:1
+        _currentCamPos.copy(_desiredCamPos);
+        _currentLookAt.copy(_desiredLookAt);
+        camInitialized = true;
+      } else if (curState === 'title') {
         lastTitleOrbitAngle += dt * 0.085;
         const radius = isVoc ? (isPortrait ? 27.5 : 23.8) : (isPortrait ? 14.5 : 12.6);
         const titleElev = isVoc ? 7.6 : 4.3;
@@ -1254,7 +1462,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
         camera.position.y = Math.max(boat.y + 2.2, camera.position.y - bellEnv * 1.45);
         targetFov += bellEnv * 8.5;
       }
-      if (combat.screenShake > 0.01 && shakeScaleRef.current > 0.01) {
+      if (cineCameraActive && _cineSample.shake > 0.01 && shakeScaleRef.current > 0.01) {
+        const cmag = _cineSample.shake * 0.4 * shakeScaleRef.current;
+        camera.position.x += Math.sin(simTime * 53) * cmag;
+        camera.position.y += Math.cos(simTime * 67) * cmag;
+      } else if (combat.screenShake > 0.01 && shakeScaleRef.current > 0.01) {
         const mag = combat.screenShake * 0.58 * shakeScaleRef.current;
         camera.position.x += Math.sin(simTime * 61) * mag;
         camera.position.y += Math.cos(simTime * 71) * mag;

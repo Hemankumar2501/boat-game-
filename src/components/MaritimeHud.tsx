@@ -59,6 +59,7 @@ interface MaritimeHudProps {
   onCameraModeChange: (c: CameraMode) => void;
   onToggleMute: () => void;
   onToggleSettings: () => void;
+  onReplayOpening?: () => void;
   onTouchControl: (throttle: number, steer: number, boost: boolean, brace?: boolean) => void;
 }
 
@@ -217,6 +218,10 @@ export function MaritimeHud(props: MaritimeHudProps) {
       emitTouch({ ...touchRef.current, [key]: false });
     },
   });
+
+  if (gameState === 'cutscene') {
+    return null;
+  }
 
   if (gameState === 'title') {
     return (
@@ -882,6 +887,20 @@ export function MaritimeHud(props: MaritimeHudProps) {
                 ))}
               </div>
             </div>
+
+            {props.onReplayOpening && (
+              <button
+                type="button"
+                data-testid="replay-opening-btn"
+                onClick={() => {
+                  props.onToggleSettings();
+                  props.onReplayOpening?.();
+                }}
+                className="mt-1 w-full py-1.5 rounded border border-[#f4d498]/45 bg-white/5 hover:bg-white/12 text-[#f4d498] text-xs font-medium tracking-wide cursor-pointer transition-colors"
+              >
+                Replay Opening Cutscene
+              </button>
+            )}
           </div>
         )}
       </div>

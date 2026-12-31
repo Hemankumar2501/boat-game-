@@ -6,6 +6,19 @@ import { Component, useCallback, useEffect, useRef, useState, type ReactNode } f
 import { SeaCanvas, type SeaCanvasHandle } from './components/SeaCanvas';
 import { MaritimeHud } from './components/MaritimeHud';
 import { LoadingScreen } from './components/LoadingScreen';
+import { CutsceneOverlay } from './cinematics/engine/CutsceneOverlay';
+import {
+  advanceCutsceneShot,
+  buildCutsceneSnapshot,
+  createCutscenePlayer,
+  jumpToShot,
+  seekCutsceneTime,
+  skipCutscene,
+  startCutscene,
+} from './cinematics/engine/cutsceneEngine';
+import type { CutsceneSnapshot, GameEvent } from './cinematics/engine/types';
+import { getCutsceneById, OPENING_BELL_CUTSCENE } from './cinematics/shots';
+import { CineViewer } from './dev/CineViewer';
 import { DevPanel } from './dev/DevPanel';
 import { preloadAllGameAssets, type AssetProgress } from './game/assetPreloader';
 import { createInputRouter, type InputAction, type InputRouter } from './game/core/inputRouter';
@@ -110,8 +123,45 @@ function isDevModeEnabled(): boolean {
   return getQueryParam('dev') === '1';
 }
 
+const SEEN_CUTSCENES_KEY = 'pelagic_seen_cutscenes_v1';
+
+function loadSeenCutscenes(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SEEN_CUTSCENES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSeenCutscenes(ids: Iterable<string>): void {
+  try {
+    window.localStorage.setItem(SEEN_CUTSCENES_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
+function getRequestedCineId(): string | null {
+  const id = getQueryParam('cine');
+  if (!id) return null;
+  return getCutsceneById(id) ? id : null;
+}
+
 export default function App() {
-  const smRef = useRef(createStateMachine(getInitialGameState()));
+  const requestedCineIdRef = useRef<string | null>(getRequestedCineId());
+  const cutscenePlayerRef = useRef(createCutscenePlayer(loadSeenCutscenes()));
+  const cutsceneSkipHoldRef = useRef(false);
+  const [cineViewerActive, setCineViewerActive] = useState<boolean>(requestedCineIdRef.current !== null);
+  const [cineSnapshot, setCineSnapshot] = useState<CutsceneSnapshot>(() =>
+    buildCutsceneSnapshot(cutscenePlayerRef.current),
+  );
+
+  const smRef = useRef(
+    createStateMachine(requestedCineIdRef.current ? 'cutscene' : getInitialGameState()),
+  );
   const [gameState, setGameState] = useState<GameState>(smRef.current.state);
   const [devMode] = useState<boolean>(isDevModeEnabled);
   const [seaState, setSeaState] = useState<SeaState>('swell');
@@ -152,6 +202,74 @@ export default function App() {
     document.body.dataset.state = gameState;
   }, [gameState]);
 
+  // If ?cine=<id> was requested, start that cutscene right away for inspection
+  useEffect(() => {
+    const id = requestedCineIdRef.current;
+    if (!id) return;
+    const cs = getCutsceneById(id);
+    if (!cs) return;
+    startCutscene(cutscenePlayerRef.current, cs, 0);
+    setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+  }, []);
+
+  const handleCutsceneGameEvents = useCallback(
+    (events: GameEvent[]) => {
+      let endHandover = false;
+      for (const ev of events) {
+        if (ev.type === 'mark_seen' && typeof ev.data?.id === 'string') {
+          cutscenePlayerRef.current.seenIds.add(ev.data.id);
+          saveSeenCutscenes(cutscenePlayerRef.current.seenIds);
+        } else if (ev.type === 'set_time' && typeof ev.data?.time === 'string') {
+          const t = ev.data.time as TimeOfDay;
+          if (TIME_ORDER.includes(t)) setTimeOfDay(t);
+        } else if (ev.type === 'set_weather' && typeof ev.data?.weather === 'string') {
+          const w = ev.data.weather as WeatherMode;
+          if (WEATHER_ORDER.includes(w)) setWeatherMode(w);
+        } else if (ev.type === 'handover_sailing') {
+          endHandover = true;
+        }
+      }
+      if (endHandover) {
+        cutsceneSkipHoldRef.current = false;
+        setCineViewerActive(false);
+        dispatchState('END_CUTSCENE');
+      }
+    },
+    [dispatchState],
+  );
+
+  const launchCutscene = useCallback(
+    (id: string, openViewer = false) => {
+      const cs = getCutsceneById(id);
+      if (!cs) return;
+      startCutscene(cutscenePlayerRef.current, cs, 0);
+      setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+      setCineViewerActive(openViewer);
+      dispatchState('START_CUTSCENE');
+      canvasHandleRef.current?.unlockAudio();
+    },
+    [dispatchState],
+  );
+
+  const handleReplayOpening = useCallback(() => {
+    launchCutscene(OPENING_BELL_CUTSCENE.id, false);
+  }, [launchCutscene]);
+
+  const handleCutsceneAdvance = useCallback(() => {
+    advanceCutsceneShot(cutscenePlayerRef.current);
+    setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+  }, []);
+
+  const handleCutsceneSkipExit = useCallback(() => {
+    const evs = skipCutscene(cutscenePlayerRef.current);
+    setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+    if (evs.length > 0) handleCutsceneGameEvents(evs);
+    else {
+      setCineViewerActive(false);
+      dispatchState('END_CUTSCENE');
+    }
+  }, [dispatchState, handleCutsceneGameEvents]);
+
   useEffect(() => {
     let cancelled = false;
     void preloadAllGameAssets((progress) => {
@@ -180,10 +298,14 @@ export default function App() {
   }, [sceneReady]);
 
   const handleStart = useCallback(() => {
-    dispatchState('START_VOYAGE');
     canvasHandleRef.current?.unlockAudio();
     (document.activeElement as HTMLElement | null)?.blur?.();
-  }, [dispatchState]);
+    if (!cutscenePlayerRef.current.seenIds.has(OPENING_BELL_CUTSCENE.id)) {
+      launchCutscene(OPENING_BELL_CUTSCENE.id, false);
+    } else {
+      dispatchState('START_VOYAGE');
+    }
+  }, [dispatchState, launchCutscene]);
 
   const handleTogglePause = useCallback(() => {
     if (smRef.current.state === 'paused') {
@@ -383,6 +505,9 @@ export default function App() {
           case 'fire_starboard':
             h.handleFireStarboard();
             break;
+          case 'cine_advance':
+            handleCutsceneAdvance();
+            break;
           case 'reset':
             h.handleRestart();
             break;
@@ -416,7 +541,11 @@ export default function App() {
             muted={muted}
             shakeScale={shakeScale}
             inputRouterRef={inputRouterRef}
+            cutscenePlayerRef={cutscenePlayerRef}
+            cutsceneSkipHoldRef={cutsceneSkipHoldRef}
             onHudUpdate={setHud}
+            onCutsceneSnapshot={setCineSnapshot}
+            onCutsceneGameEvents={handleCutsceneGameEvents}
             onAimLockChange={setAimLocked}
             onCombatStateChange={handleCombatStateChange}
             onPerfUpdate={devMode ? setPerf : undefined}
@@ -459,11 +588,56 @@ export default function App() {
             }}
             onToggleMute={handleToggleMute}
             onToggleSettings={handleToggleSettings}
+            onReplayOpening={handleReplayOpening}
             onTouchControl={handleTouchControl}
           />
         )}
 
-        {sceneReady && devMode && (
+        {sceneReady && (
+          <CutsceneOverlay
+            snapshot={cineSnapshot}
+            reducedMotion={shakeScale <= 0.01}
+            viewerActive={cineViewerActive}
+            onAdvance={handleCutsceneAdvance}
+            onSkipHoldChange={(holding) => {
+              cutsceneSkipHoldRef.current = holding;
+            }}
+          />
+        )}
+
+        {sceneReady && cineViewerActive && cineSnapshot.active && (
+          <CineViewer
+            snapshot={cineSnapshot}
+            onTogglePause={() => {
+              cutscenePlayerRef.current.paused = !cutscenePlayerRef.current.paused;
+              setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+            }}
+            onPrevShot={() => {
+              jumpToShot(
+                cutscenePlayerRef.current,
+                Math.max(0, cutscenePlayerRef.current.shotIndex - 1),
+              );
+              setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+            }}
+            onNextShot={() => {
+              jumpToShot(
+                cutscenePlayerRef.current,
+                Math.min(
+                  (cutscenePlayerRef.current.cutscene?.shots.length ?? 1) - 1,
+                  cutscenePlayerRef.current.shotIndex + 1,
+                ),
+              );
+              setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+            }}
+            onSeek={(t) => {
+              seekCutsceneTime(cutscenePlayerRef.current, t);
+              setCineSnapshot(buildCutsceneSnapshot(cutscenePlayerRef.current));
+            }}
+            onSkipExit={handleCutsceneSkipExit}
+          />
+        )}
+
+        {sceneReady && devMode && gameState !== 'cutscene' && (
           <DevPanel
             gameState={gameState}
             perf={perf}

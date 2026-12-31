@@ -22,6 +22,7 @@ export class SeaAudioEngine {
   private combatDroneGain: GainNode | null = null;
   private combatDroneOsc: OscillatorNode | null = null;
   private silenceUntil = 0;
+  private cutsceneSilence = false;
   private lastDrumBeat = 0;
   private muted = false;
   private initialized = false;
@@ -198,9 +199,10 @@ export class SeaAudioEngine {
       this.masterGain?.gain.setTargetAtTime(0.08, now, 0.12);
       return;
     }
-    // Silence-beat ducking before massive Resolve bell impact
-    const targetMaster = now < this.silenceUntil ? 0.015 : 0.65;
-    this.masterGain?.gain.setTargetAtTime(targetMaster, now, now < this.silenceUntil ? 0.025 : 0.12);
+    // Silence-beat ducking before massive Resolve bell impact or silent cutscene moments
+    const inSilence = this.cutsceneSilence || now < this.silenceUntil;
+    const targetMaster = inSilence ? 0.004 : 0.65;
+    this.masterGain?.gain.setTargetAtTime(targetMaster, now, inSilence ? 0.04 : 0.14);
 
     // Layered combat tension drone & subtle rhythmic hand drum
     this.combatDroneGain?.gain.setTargetAtTime(combatTension * 0.065, now, 0.35);
@@ -807,6 +809,98 @@ export class SeaAudioEngine {
       osc.start(now);
       osc.stop(now + 1.6);
     });
+  }
+
+  public setCutsceneSilence(active: boolean): void {
+    this.cutsceneSilence = active;
+  }
+
+  public playOpeningBell(soft = false): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const scale = soft ? 0.45 : 1.0;
+    const partials = [
+      { f: 110.0, a: 0.34 * scale, d: 5.5 },
+      { f: 220.0, a: 0.22 * scale, d: 4.4 },
+      { f: 263.6, a: 0.14 * scale, d: 3.8 },
+      { f: 329.6, a: 0.12 * scale, d: 3.2 },
+      { f: 440.0, a: 0.08 * scale, d: 2.2 },
+    ];
+    for (const p of partials) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.f, now);
+      osc.frequency.exponentialRampToValueAtTime(p.f * 0.996, now + p.d);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(p.a, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, now + p.d);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + p.d + 0.08);
+    }
+  }
+
+  public playChainSnap(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bpf = this.ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(2200, now);
+    bpf.frequency.exponentialRampToValueAtTime(520, now + 0.38);
+    bpf.Q.value = 3.5;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.45, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    src.connect(bpf);
+    bpf.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, 0, 0.45);
+  }
+
+  public playGullCry(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [0, 0.24].forEach((delay, idx) => {
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'triangle';
+      const base = idx === 0 ? 1850 : 1620;
+      osc.frequency.setValueAtTime(base, now + delay);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.24, now + delay + 0.07);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.72, now + delay + 0.19);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, now + delay);
+      g.gain.linearRampToValueAtTime(0.11, now + delay + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.21);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(now + delay);
+      osc.stop(now + delay + 0.24);
+    });
+  }
+
+  public playVoiceBlip(who: string, mood: string): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.cutsceneSilence) return;
+    const now = this.ctx.currentTime;
+    const basePitch = who === 'bran' ? 165 : who === 'pym' ? 360 : who === 'ilse' ? 300 : 255;
+    const moodMul = mood === 'shock' ? 1.18 : mood === 'sorrow' ? 0.86 : mood === 'smug' ? 1.04 : 1.0;
+    const freq = basePitch * moodMul * (0.94 + Math.random() * 0.12);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.9, now + 0.055);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.055, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.065);
   }
 
   public duckForSilence(seconds = 0.42): void {

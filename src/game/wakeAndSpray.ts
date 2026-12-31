@@ -167,15 +167,36 @@ export function createSpraySystem(): SpraySystem {
       const absSpeed = Math.abs(boat.speed);
       const forwardSpeed = Math.max(0, boat.speed);
 
-      const rate = (forwardSpeed * 6.4 + boat.waveImpact * 55 + (absSpeed > 0.8 ? 8 : 0)) * preset.sprayMultiplier;
+      const driftExtra = boat.drifting ? 42 + boat.driftCharge * 38 : 0;
+      const boostExtra = boat.driftBoostTimer > 0 ? 22 : 0;
+      const rate = (forwardSpeed * 6.4 + boat.waveImpact * 55 + driftExtra + boostExtra + (absSpeed > 0.8 ? 8 : 0)) * preset.sprayMultiplier;
       spawnAccum += rate * dt;
 
       let emitted = 0;
-      while (spawnAccum >= 1 && emitted < 12) {
+      while (spawnAccum >= 1 && emitted < 18) {
         spawnAccum -= 1;
         emitted++;
 
-        if (forwardSpeed > 1.8 && rand() < 0.65) {
+        if (boat.drifting && rand() < 0.58) {
+          // Outward sweeping stern spray fan on the sliding flank during a hard drift!
+          const slideSide = boat.driftDir !== 0 ? -boat.driftDir : 1;
+          const along = (-1.2 - rand() * 2.1) * hullScale;
+          const across = slideSide * (0.95 + rand() * 0.45) * Math.min(1.55, 0.78 + hullScale * 0.3);
+          const wx = boat.x + fwdX * along + rightX * across;
+          const wz = boat.z + fwdZ * along + rightZ * across;
+          const wy = sampleWaveHeight(wx, wz, time, preset.amplitudeScale, preset.speedScale) + 0.16;
+          const outSpd = 4.6 + forwardSpeed * 0.24 + boat.driftCharge * 3.8 + rand() * 2.2;
+          emit(
+            wx,
+            wy,
+            wz,
+            rightX * slideSide * outSpd - fwdX * (1.2 + rand() * 1.4),
+            1.6 + rand() * 2.2 + boat.driftCharge * 1.1,
+            rightZ * slideSide * outSpd - fwdZ * (1.2 + rand() * 1.4),
+            0.5 + rand() * 0.45,
+            1.15 + rand() * 1.25 + boat.driftCharge * 0.65,
+          );
+        } else if (forwardSpeed > 1.8 && rand() < 0.65) {
           const side = rand() > 0.5 ? 1 : -1;
           const along = (1.6 + rand() * 1.45) * hullScale;
           const across = side * (0.6 + (1 - (along / hullScale - 1.6) / 1.45) * 0.45) * Math.min(1.45, 0.72 + hullScale * 0.28);

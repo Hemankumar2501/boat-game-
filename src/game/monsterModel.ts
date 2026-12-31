@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { IceCreatureRig } from './iceCreatureLoader';
-import type { CombatEvent, MonsterCombatState } from './monsterCombat';
-import { MONSTER_CONSTANTS } from './monsterCombat';
+import { COMBAT_CONFIG } from './combat/combatConfig';
+import type { CombatEvent, CombatState } from './combat/combatEngine';
 import { sampleWaveHeight } from './waves';
 
 export interface BoatCannonRig {
@@ -15,7 +15,14 @@ export interface BoatCannonRig {
   statusRingMat: THREE.MeshStandardMaterial;
   aimAtWorld: (worldTarget: THREE.Vector3, boatRoot: THREE.Object3D, dt: number) => void;
   getMuzzleWorldPos: (out: THREE.Vector3) => THREE.Vector3;
-  update: (ammo: number, reloadRatio: number, recoil: number, visible: boolean, time: number) => void;
+  update: (
+    ammo: number,
+    reloadRatio: number,
+    recoil: number,
+    visible: boolean,
+    time: number,
+    chargeRatio?: number,
+  ) => void;
   dispose: () => void;
 }
 
@@ -25,7 +32,7 @@ export interface MonsterVisualSystem {
   setIceCreatureRig: (rig: IceCreatureRig) => void;
   getMouthWorldPos: (out: THREE.Vector3) => THREE.Vector3;
   update: (
-    state: MonsterCombatState,
+    state: CombatState,
     events: CombatEvent[],
     boatX: number,
     boatY: number,
@@ -35,6 +42,8 @@ export interface MonsterVisualSystem {
     ampScale: number,
     speedScale: number,
     aimHoveredMonster: boolean,
+    windDirX?: number,
+    windDirZ?: number,
   ) => void;
   dispose: () => void;
 }
@@ -374,24 +383,33 @@ export function createBoatCannon(isSoftwareGl: boolean): BoatCannonRig {
       muzzlePoint.updateWorldMatrix(true, false);
       return muzzlePoint.getWorldPosition(out);
     },
-    update(ammo: number, reloadRatio: number, recoil: number, visible: boolean, time: number) {
+    update(ammo: number, reloadRatio: number, recoil: number, visible: boolean, time: number, chargeRatio = 0) {
       root.visible = visible;
       if (!visible) return;
       barrelGroup.position.z = recoil * 0.36;
       const flashOp = recoil > 0.68 ? (recoil - 0.68) / 0.32 : 0;
       (muzzleFlash.material as THREE.MeshBasicMaterial).opacity = flashOp * 0.96;
       muzzleFlash.scale.setScalar(0.85 + flashOp * 1.15);
-      muzzleLight.intensity = flashOp * 22;
+      muzzleLight.intensity = flashOp * 22 + chargeRatio * 9;
 
-      if (ammo > 0) {
+      if (chargeRatio > 0.04) {
+        statusRingMat.color.setHex(chargeRatio >= 0.95 ? 0xfef08a : 0xfbbf24);
+        statusRingMat.emissive.setHex(chargeRatio >= 0.95 ? 0xf59e0b : 0xf97316);
+        statusRingMat.emissiveIntensity = 1.6 + chargeRatio * 1.8 + Math.sin(time * 22) * 0.35;
+      } else if (ammo > 0) {
         statusRingMat.color.setHex(0x34d399);
         statusRingMat.emissive.setHex(0x10b981);
         statusRingMat.emissiveIntensity = 1.2 + Math.sin(time * 4.5) * 0.35;
       } else {
-        const readyGlow = reloadRatio > 0.85 ? 0xfbbf24 : 0xef4444;
+        const inGoldWindow =
+          reloadRatio >= COMBAT_CONFIG.perfectReloadWindowStart &&
+          reloadRatio <= COMBAT_CONFIG.perfectReloadWindowEnd;
+        const readyGlow = inGoldWindow ? 0xfde047 : reloadRatio > 0.85 ? 0xfbbf24 : 0xef4444;
         statusRingMat.color.setHex(readyGlow);
         statusRingMat.emissive.setHex(readyGlow);
-        statusRingMat.emissiveIntensity = 0.45 + 0.4 * Math.sin(time * (2.5 + reloadRatio * 5));
+        statusRingMat.emissiveIntensity = inGoldWindow
+          ? 2.0 + Math.sin(time * 18) * 0.5
+          : 0.45 + 0.4 * Math.sin(time * (2.5 + reloadRatio * 5));
       }
     },
     dispose() {
@@ -475,6 +493,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
   baseRing.position.set(0, 0.4, 0);
   monsterRoot.add(baseRing);
 
+  // Sleek crisp aim lock ring (also snaps smaller & orange onto mouth weakpoint during meteor windup)
   const lockRingMat = track(
     new THREE.MeshBasicMaterial({
       color: 0xfde047,
@@ -485,9 +504,9 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
       depthTest: false,
     }),
   );
-  const lockRingGeo = track(new THREE.RingGeometry(7.2, 8.0, 36));
+  const lockRingGeo = track(new THREE.RingGeometry(4.85, 5.18, 48));
   const lockRing = new THREE.Mesh(lockRingGeo, lockRingMat);
-  lockRing.position.set(0, MONSTER_CONSTANTS.monsterCenterHeight, 2.0);
+  lockRing.position.set(0, COMBAT_CONFIG.bossCenterHeight, 2.0);
   lockRing.renderOrder = 10;
   monsterRoot.add(lockRing);
 
@@ -505,7 +524,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
   const innerRingGeo = track(new THREE.RingGeometry(0.15, 3.4, 36));
   innerRingGeo.rotateX(-Math.PI / 2);
 
-  for (let i = 0; i < MONSTER_CONSTANTS.maxActiveFish; i++) {
+  for (let i = 0; i < COMBAT_CONFIG.maxActiveMeteors; i++) {
     const mm = buildIceMeteorGroup(track);
     mm.visible = false;
     group.add(mm);
@@ -542,10 +561,17 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
     targetInnerRings.push(iRing);
   }
 
-  // Player Cannon Shot Tracer Meshes
-  const shotMeshes: THREE.Group[] = [];
+  // Player Projectile Tracer Meshes (bow chaser, heavy charged shot, dark-iron broadside balls)
+  const shotMeshes: Array<{
+    group: THREE.Group;
+    core: THREE.Mesh;
+    trail: THREE.Mesh;
+    ironBall: THREE.Mesh;
+  }> = [];
   const shotCoreGeo = track(new THREE.SphereGeometry(0.42, 12, 10));
   const shotCoreMat = track(new THREE.MeshBasicMaterial({ color: 0xfff8d6 }));
+  const shotIronGeo = track(new THREE.SphereGeometry(0.38, 10, 8));
+  const shotIronMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.85 }));
   const shotTrailGeo = track(new THREE.CylinderGeometry(0.15, 0.36, 5.6, 8));
   shotTrailGeo.rotateX(Math.PI / 2);
   const shotTrailMat = track(
@@ -558,15 +584,19 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
     }),
   );
 
-  for (let i = 0; i < MONSTER_CONSTANTS.maxActiveShots; i++) {
+  for (let i = 0; i < COMBAT_CONFIG.maxActivePlayerProjectiles; i++) {
     const sg = new THREE.Group();
-    sg.add(new THREE.Mesh(shotCoreGeo, shotCoreMat));
+    const core = new THREE.Mesh(shotCoreGeo, shotCoreMat);
+    const ironBall = new THREE.Mesh(shotIronGeo, shotIronMat);
+    ironBall.visible = false;
     const trail = new THREE.Mesh(shotTrailGeo, shotTrailMat);
     trail.position.z = 2.8;
+    sg.add(core);
+    sg.add(ironBall);
     sg.add(trail);
     sg.visible = false;
     group.add(sg);
-    shotMeshes.push(sg);
+    shotMeshes.push({ group: sg, core, trail, ironBall });
   }
 
   // AAA Shockwave Rings Pool
@@ -637,7 +667,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
   }
   let lightCursor = 0;
 
-  // AAA Tumbling 3D Ice & Ember Debris Shards Pool
+  // AAA Tumbling 3D Ice, Ember & Wooden Splinter Debris Shards Pool
   const shardGeo = track(new THREE.TetrahedronGeometry(0.65, 0));
   const shardMatIce = track(
     new THREE.MeshPhysicalMaterial({
@@ -649,6 +679,13 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
     }),
   );
   const shardMatEmber = track(new THREE.MeshBasicMaterial({ color: 0xffa940 }));
+  const shardMatWood = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x8b5a2b,
+      roughness: 0.82,
+      metalness: 0.05,
+    }),
+  );
   const debrisShards: DebrisShard[] = [];
   for (let i = 0; i < MAX_DEBRIS_SHARDS; i++) {
     const mesh = new THREE.Mesh(shardGeo, i % 3 === 0 ? shardMatEmber : shardMatIce);
@@ -830,7 +867,15 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
     bl.light.intensity = peakIntensity;
   }
 
-  function spawnShards(x: number, y: number, z: number, count: number, power: number, scaleBase: number, iceOnly: boolean) {
+  function spawnShards(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    power: number,
+    scaleBase: number,
+    mode: 'ice' | 'mixed' | 'wood' = 'mixed',
+  ) {
     for (let i = 0; i < count; i++) {
       const sh = debrisShards[shardCursor];
       shardCursor = (shardCursor + 1) % MAX_DEBRIS_SHARDS;
@@ -839,9 +884,14 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
       sh.life = 1.0 + Math.random() * 1.1;
       sh.baseScale = scaleBase * (0.55 + Math.random() * 1.15);
       sh.mesh.visible = true;
-      sh.mesh.material = iceOnly || i % 3 !== 0 ? shardMatIce : shardMatEmber;
+      if (mode === 'wood') {
+        sh.mesh.material = i % 3 === 0 ? shardMatIce : shardMatWood;
+        sh.mesh.scale.set(sh.baseScale * 1.65, sh.baseScale * 0.28, sh.baseScale * 0.45);
+      } else {
+        sh.mesh.material = mode === 'ice' || i % 3 !== 0 ? shardMatIce : shardMatEmber;
+        sh.mesh.scale.set(sh.baseScale, sh.baseScale * (0.7 + Math.random() * 1.2), sh.baseScale * 0.8);
+      }
       sh.mesh.position.set(x, y, z);
-      sh.mesh.scale.set(sh.baseScale, sh.baseScale * (0.7 + Math.random() * 1.2), sh.baseScale * 0.8);
       const a = Math.random() * Math.PI * 2;
       const spd = (0.35 + Math.random() * 0.95) * power;
       sh.vx = Math.cos(a) * spd;
@@ -921,7 +971,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
       isFinal ? 36 : Math.round(16 * scale),
       (isFinal ? 24 : 15) * Math.min(1.4, scale),
       isFinal ? 1.75 : 1.15,
-      isCryo,
+      isCryo ? 'ice' : 'mixed',
     );
 
     const smokeCount = isFinal ? 68 : Math.round(32 * scale);
@@ -1012,12 +1062,14 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
       ampScale,
       speedScale,
       aimHoveredMonster,
+      windDirX = 0.45,
+      windDirZ = 0.25,
     ) {
       for (const ev of events) {
         if (ev.type === 'monster_spawn') {
           spawnShockwave(ev.x, ev.y + 0.35, ev.z, 2.0, 32, 1.1, 0x7dd3fc);
           spawnSplashPlume(ev.x, ev.y, ev.z, 54, 11.0, 1.4);
-          spawnShards(ev.x, ev.y + 1.5, ev.z, 18, 13.0, 1.2, true);
+          spawnShards(ev.x, ev.y + 1.5, ev.z, 18, 13.0, 1.2, 'ice');
           spawnBlastLight(ev.x, ev.y + 4.0, ev.z, 0x38bdf8, 42, 0.9);
         } else if (ev.type === 'monster_despawn') {
           spawnShockwave(ev.x, ev.y + 0.5, ev.z, 14.0, 1.5, 1.0, 0x38bdf8);
@@ -1049,11 +1101,14 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
         } else if (ev.type === 'fish_splash') {
           triggerMegaExplosion(ev.x, ev.y + 0.5, ev.z, 0.95, 'cryo');
         } else if (ev.type === 'fish_hit_boat') {
-          triggerMegaExplosion(ev.x, ev.y + 0.6, ev.z, 1.15, 'cryo');
+          triggerMegaExplosion(ev.x, ev.y + 0.6, ev.z, ev.braced ? 0.85 : 1.15, 'cryo');
+          spawnShards(ev.x, ev.y + 1.0, ev.z, ev.braced ? 8 : 14, 10.5, 0.95, 'wood');
         } else if (ev.type === 'cannon_fire') {
-          spawnBlastLight(ev.x, ev.y, ev.z, 0xffbe55, 48, 0.28);
-          spawnBlastDome(ev.x + ev.dx * 1.1, ev.y + ev.dy * 1.1, ev.z + ev.dz * 1.1, 2.8, 0.22, 0xffffff, 0xff8c1a);
-          for (let i = 0; i < 22; i++) {
+          const isCharged = ev.kind === 'charged';
+          spawnBlastLight(ev.x, ev.y, ev.z, isCharged ? 0xfde047 : 0xffbe55, isCharged ? 75 : 48, 0.32);
+          spawnBlastDome(ev.x + ev.dx * 1.1, ev.y + ev.dy * 1.1, ev.z + ev.dz * 1.1, isCharged ? 4.2 : 2.8, 0.24, 0xffffff, isCharged ? 0xfbbf24 : 0xff8c1a);
+          const puffCount = isCharged ? 28 : 20;
+          for (let i = 0; i < puffCount; i++) {
             emit(
               ev.x + (Math.random() - 0.5) * 0.5,
               ev.y + (Math.random() - 0.5) * 0.4,
@@ -1062,7 +1117,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
               1.5 + Math.random() * 3.5,
               ev.dz * (6 + Math.random() * 11) + (Math.random() - 0.5) * 4.5,
               0.85 + Math.random() * 0.65,
-              1.6 + Math.random() * 1.4,
+              (isCharged ? 1.9 : 1.55) + Math.random() * 1.3,
               -1.4,
               1.6,
               0.82,
@@ -1071,8 +1126,107 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
               2.3,
             );
           }
+        } else if (ev.type === 'broadside_fire') {
+          // 3 staggered gunport muzzle flashes + wind-carried smoke clouds along hull flank
+          const ox = ev.x - boatX;
+          const oz = ev.z - boatZ;
+          const oLen = Math.max(0.01, Math.hypot(ox, oz));
+          const dirX = ox / oLen;
+          const dirZ = oz / oLen;
+          const tanX = -dirZ;
+          const tanZ = dirX;
+          spawnBlastLight(ev.x, ev.y + 0.6, ev.z, 0xffbe55, 62, 0.34);
+          for (let portIdx = -1; portIdx <= 1; portIdx++) {
+            const px = ev.x + tanX * portIdx * 2.4;
+            const pz = ev.z + tanZ * portIdx * 2.4;
+            spawnBlastDome(px + dirX * 0.9, ev.y, pz + dirZ * 0.9, 2.5, 0.2, 0xffffff, 0xff8c1a);
+            for (let k = 0; k < 10; k++) {
+              emit(
+                px,
+                ev.y + (Math.random() - 0.5) * 0.4,
+                pz,
+                dirX * (8 + Math.random() * 12) + (Math.random() - 0.5) * 3.5,
+                1.0 + Math.random() * 2.6,
+                dirZ * (8 + Math.random() * 12) + (Math.random() - 0.5) * 3.5,
+                1.1 + Math.random() * 0.7,
+                1.8 + Math.random() * 1.5,
+                -1.6,
+                1.45,
+                0.86,
+                0.88,
+                0.92,
+                2.6,
+              );
+            }
+          }
+        } else if (ev.type === 'ram_hit') {
+          spawnShockwave(ev.x, ev.y - 0.8, ev.z, 2.0, 26, 0.75, 0xfef08a);
+          spawnSplashPlume(ev.x, ev.y - 1.2, ev.z, 42, 12.5, 1.35);
+          spawnShards(ev.x, ev.y + 0.8, ev.z, 18, 15.0, 1.25, 'wood');
+          spawnBlastLight(ev.x, ev.y + 2.0, ev.z, 0xfde047, 70, 0.55);
+        } else if (ev.type === 'drift_boost') {
+          spawnShockwave(ev.x, ev.y + 0.35, ev.z, 1.5, 14, 0.55, 0x38bdf8);
+          for (let i = 0; i < 18; i++) {
+            const a = Math.random() * Math.PI * 2;
+            emit(
+              ev.x + Math.cos(a) * 2.5,
+              ev.y + 0.7,
+              ev.z + Math.sin(a) * 2.5,
+              Math.cos(a) * 6,
+              2.2 + Math.random() * 2.4,
+              Math.sin(a) * 6,
+              0.45 + Math.random() * 0.25,
+              1.1,
+              1.5,
+              1.4,
+              0.5,
+              0.94,
+              1.0,
+              1.5,
+            );
+          }
+        } else if (ev.type === 'resolve_bell_small') {
+          spawnShockwave(ev.x, ev.y - 0.6, ev.z, 2.0, 28, 0.68, 0x7dd3fc);
+          spawnShockwave(ev.x, ev.y + 0.4, ev.z, 1.5, 22, 0.55, 0xe0f2fe, 0.2);
+          spawnBlastLight(ev.x, ev.y + 2.5, ev.z, 0x7dd3fc, 55, 0.55);
+          spawnShards(ev.x, ev.y + 1.0, ev.z, 12, 11.0, 0.9, 'ice');
+        } else if (ev.type === 'resolve_bell_full') {
+          spawnShockwave(ev.x, ev.y - 0.5, ev.z, 2.5, 48, 0.95, 0xe0f2fe);
+          spawnShockwave(ev.x, ev.y + 1.5, ev.z, 2.0, 42, 0.85, 0x38bdf8, Math.PI / 2);
+          spawnBlastLight(ev.x, ev.y + 5.0, ev.z, 0x7dd3fc, 95, 0.9);
+          spawnShards(ev.x, ev.y + 2.0, ev.z, 20, 14.0, 1.1, 'ice');
+        } else if (ev.type === 'resolve_bell_impact') {
+          triggerMegaExplosion(ev.x, ev.y, ev.z, 1.75, 'cryo');
+          spawnShockwave(ev.x, ev.y + 1.0, ev.z, 3.0, 58, 1.15, 0xe0f2fe, 0.3);
+          spawnShockwave(ev.x, ev.y + 1.5, ev.z, 3.0, 52, 1.05, 0x38bdf8, -0.35);
+          spawnBlastLight(ev.x, ev.y + 4.0, ev.z, 0xe0f2fe, 140, 1.0);
+        } else if (ev.type === 'repair_complete') {
+          spawnShockwave(boatX, boatY + 0.5, boatZ, 1.5, 16, 0.72, 0x34d399);
+          for (let i = 0; i < 20; i++) {
+            const ang = (i / 20) * Math.PI * 2;
+            emit(
+              boatX + Math.cos(ang) * 3.8,
+              boatY + 1.2,
+              boatZ + Math.sin(ang) * 5.2,
+              Math.cos(ang) * 1.4,
+              4.2 + Math.random() * 2.5,
+              Math.sin(ang) * 1.4,
+              0.9 + Math.random() * 0.4,
+              1.1,
+              -1.1,
+              1.2,
+              0.25,
+              0.96,
+              0.68,
+              1.2,
+            );
+          }
         } else if (ev.type === 'monster_hit') {
-          triggerMegaExplosion(ev.x, ev.y, ev.z, 1.25, 'fire_cryo');
+          const blastScale = ev.weakpoint ? 1.55 : ev.heavy ? 1.35 : ev.damage >= 12 ? 1.05 : 0.78;
+          triggerMegaExplosion(ev.x, ev.y, ev.z, blastScale, ev.weakpoint ? 'cryo' : 'fire_cryo');
+          if (ev.weakpoint) {
+            spawnShockwave(ev.x, ev.y, ev.z, 2.0, 38, 0.85, 0xfde047);
+          }
         } else if (ev.type === 'shot_miss_splash') {
           spawnShockwave(ev.x, ev.y + 0.25, ev.z, 1.0, 14.0, 0.7, 0xe0f2fe);
           spawnSplashPlume(ev.x, ev.y, ev.z, 34, 9.2, 1.25);
@@ -1107,7 +1261,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
         }
       }
 
-      if (state.dodgeRegenTimer > 0 && state.boatHp < state.boatMaxHp && !state.boatSunk && Math.random() < 0.55) {
+      if (state.repairHolding && state.boatHp < state.boatMaxHp && !state.boatSunk && Math.random() < 0.65) {
         const ang = Math.random() * Math.PI * 2;
         emit(
           boatX + Math.cos(ang) * 3.0,
@@ -1135,7 +1289,7 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
 
         const isWinding = state.windupTimer > 0 && state.phase === 'active';
         const windupProgress = isWinding
-          ? 1 - Math.max(0, state.windupTimer / MONSTER_CONSTANTS.throwWindup)
+          ? 1 - Math.max(0, state.windupTimer / COMBAT_CONFIG.bossMeteorWindup)
           : 0;
 
         const staggerTilt = state.staggerTimer > 0 ? -Math.sin(state.staggerTimer * 18) * 0.16 - 0.14 : 0;
@@ -1255,14 +1409,26 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
         monsterLight.intensity = (isWinding ? 18 : 8) * state.emergeFactor;
 
         lockRing.lookAt(boatX, boatY + 2.8, boatZ);
-        const lockTargetOp = aimHoveredMonster && state.phase === 'active' ? 0.85 : 0.0;
-        lockRingMat.opacity += (lockTargetOp - lockRingMat.opacity) * Math.min(1, dt * 14);
-        lockRingMat.color.setHex(state.ammo > 0 ? 0xfde047 : 0x94a3b8);
-        lockRing.rotation.z = time * 0.8;
+        const lockMouthMode = isWinding && state.mouthWorldPos !== null;
+        if (lockMouthMode && state.mouthWorldPos) {
+          _invMonsterMat.copy(monsterRoot.matrixWorld).invert();
+          _mouthLocal.set(state.mouthWorldPos.x, state.mouthWorldPos.y, state.mouthWorldPos.z).applyMatrix4(_invMonsterMat);
+          lockRing.position.copy(_mouthLocal);
+          lockRing.scale.setScalar(0.56 + Math.sin(time * 20) * 0.05);
+          lockRingMat.color.setHex(0xff7a18);
+          lockRingMat.opacity += (0.92 - lockRingMat.opacity) * Math.min(1, dt * 16);
+        } else {
+          lockRing.position.set(0, COMBAT_CONFIG.bossCenterHeight, 2.0);
+          lockRing.scale.setScalar(0.78);
+          const lockTargetOp = aimHoveredMonster && state.phase === 'active' ? 0.72 : 0.0;
+          lockRingMat.opacity += (lockTargetOp - lockRingMat.opacity) * Math.min(1, dt * 14);
+          lockRingMat.color.setHex(state.bow.remaining <= 0 ? 0xfde047 : 0x94a3b8);
+        }
+        lockRing.rotation.z = time * (lockMouthMode ? 1.8 : 0.65);
       }
 
-      for (let i = 0; i < MONSTER_CONSTANTS.maxActiveFish; i++) {
-        const f = state.fishes[i];
+      for (let i = 0; i < COMBAT_CONFIG.maxActiveMeteors; i++) {
+        const f = state.meteors[i];
         const mm = meteorMeshes[i];
         const oRing = targetOuterRings[i];
         const iRing = targetInnerRings[i];
@@ -1322,18 +1488,44 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
         iMat.opacity = 0.22 + 0.36 * u;
       }
 
-      for (let i = 0; i < MONSTER_CONSTANTS.maxActiveShots; i++) {
+      for (let i = 0; i < COMBAT_CONFIG.maxActivePlayerProjectiles; i++) {
         const s = state.shots[i];
-        const sg = shotMeshes[i];
+        const sm = shotMeshes[i];
         if (!s.active) {
-          sg.visible = false;
+          sm.group.visible = false;
           continue;
         }
-        sg.visible = true;
-        sg.position.set(s.x, s.y, s.z);
+        const isBroadside = s.kind === 'broadside';
+        const isCharged = s.kind === 'charged';
+        sm.group.visible = true;
+        sm.group.position.set(s.x, s.y, s.z);
         _shotLook.set(s.x + s.vx, s.y + s.vy, s.z + s.vz);
-        sg.lookAt(_shotLook);
-        if (Math.random() < 0.88) {
+        sm.group.lookAt(_shotLook);
+        sm.core.visible = !isBroadside;
+        sm.trail.visible = !isBroadside;
+        sm.ironBall.visible = isBroadside;
+        sm.group.scale.setScalar(isCharged ? 1.65 : 1.0);
+
+        if (isBroadside) {
+          if (Math.random() < 0.72) {
+            emit(
+              s.x,
+              s.y,
+              s.z,
+              (Math.random() - 0.5) * 1.4,
+              0.4 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 1.4,
+              0.6 + Math.random() * 0.35,
+              0.85 + Math.random() * 0.45,
+              -0.8,
+              1.35,
+              0.82,
+              0.85,
+              0.9,
+              2.2,
+            );
+          }
+        } else if (Math.random() < 0.9) {
           emit(
             s.x,
             s.y,
@@ -1342,12 +1534,12 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
             (Math.random() - 0.5) * 2.0,
             (Math.random() - 0.5) * 2.0,
             0.42 + Math.random() * 0.24,
-            0.95 + Math.random() * 0.45,
+            (isCharged ? 1.55 : 0.95) + Math.random() * 0.45,
             0.0,
             1.2,
             1.0,
-            0.76,
-            0.28,
+            isCharged ? 0.88 : 0.76,
+            isCharged ? 0.38 : 0.28,
             1.6,
           );
         }
@@ -1430,6 +1622,11 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
           continue;
         }
         p.vy -= p.gravity * dt;
+        // Smoke clouds (negative gravity) carry smoothly downwind
+        if (p.gravity < 0) {
+          p.vx += windDirX * 3.6 * dt;
+          p.vz += windDirZ * 3.6 * dt;
+        }
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;

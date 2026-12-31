@@ -1,6 +1,15 @@
 import { buildNoticePoster } from '../game/progression/renown';
 import type { SaveDataV1 } from '../game/save/saveSystem';
 
+const CREW_DISPLAY_NAMES: Record<string, string> = {
+  bran: 'Bran Tull',
+  ilse: 'Ilse Quill',
+  pym: 'Mother Pym',
+  fenn: 'Doctor Osric Fenn',
+  kettle: 'Kettle',
+  marisol: 'Marisol Vane',
+};
+
 interface FinaleCreditsProps {
   save: SaveDataV1;
   onContinue: () => void;
@@ -12,6 +21,9 @@ interface FinaleCreditsProps {
  */
 export function FinaleCredits({ save, onContinue }: FinaleCreditsProps) {
   const poster = buildNoticePoster(save);
+  const crewNames = save.crewJoined.map((id) =>
+    id === 'captain' ? save.captainName : (CREW_DISPLAY_NAMES[id] ?? id),
+  );
 
   return (
     <div
@@ -33,7 +45,10 @@ export function FinaleCredits({ save, onContinue }: FinaleCreditsProps) {
         </p>
 
         {/* Earned Notice Poster summary */}
-        <div className="w-full max-w-[360px] rounded border-4 border-[#5c4028] bg-[#efe6d5] text-[#26201a] p-4">
+        <div
+          data-testid="notice-poster"
+          className="w-full max-w-[360px] rounded border-4 border-[#5c4028] bg-[#efe6d5] text-[#26201a] p-4"
+        >
           <div className="text-[9px] font-mono uppercase tracking-[0.22em] text-[#7c2d3a] font-bold">
             {poster.tierLabel}
           </div>
@@ -49,7 +64,7 @@ export function FinaleCredits({ save, onContinue }: FinaleCreditsProps) {
         </div>
 
         <div className="text-[11px] font-mono text-white/75 flex flex-wrap justify-center gap-x-4 gap-y-1">
-          <span>Crew: {save.crewJoined.join(', ')}</span>
+          <span>Crew: {crewNames.join(', ')}</span>
           {save.wardensSpared.length > 0 && (
             <span className="text-emerald-300">
               Spared Wardens: {save.wardensSpared.join(', ')}

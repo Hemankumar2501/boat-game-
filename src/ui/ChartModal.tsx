@@ -109,7 +109,8 @@ export function ChartModal({
         <div className="px-4 py-3 border-b border-white/10 bg-[#081726] flex items-center justify-between gap-2">
           <div>
             <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#f4d498]">
-              Shiverglass Reach · {save.crewJoined.length} Crew
+              {REGIONS.find((r) => r.id === activeRegionId)?.name ?? 'Shiverglass Reach'} ·{' '}
+              {save.crewJoined.length} Crew
             </span>
             <h2 className="font-display text-2xl sm:text-3xl text-[#fbf7ef] leading-none">
               Captain&apos;s Folio
@@ -167,6 +168,8 @@ export function ChartModal({
                         onClose();
                       }}
                       className={`text-left rounded-md border px-2.5 py-2 transition-colors cursor-pointer ${
+                        reg.id === 'undertow' ? 'col-span-2' : ''
+                      } ${
                         active
                           ? 'bg-[#133554] border-[#f4d498]'
                           : 'bg-black/25 border-white/15 hover:border-white/35'

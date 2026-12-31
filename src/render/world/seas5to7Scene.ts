@@ -80,27 +80,28 @@ export function createSeas5to7Scene(): Seas5to7Scene {
 
   // --- Sea 7: The Undertow ---
   const undertowGroup = new THREE.Group();
-  undertowGroup.position.set(0, 0.5, -5980);
+  undertowGroup.position.set(0, 0.75, -5980);
   const rings: THREE.Mesh[] = [];
   for (let i = 0; i < 6; i++) {
     const r = 38 + i * 44;
-    const rg = track(new THREE.RingGeometry(r, r + 9, 56));
+    const rg = track(new THREE.RingGeometry(r, r + 10, 56, 1, 0, Math.PI * 1.58));
     rg.rotateX(-Math.PI / 2);
     const rm = track(
       new THREE.MeshBasicMaterial({
         color: i % 2 === 0 ? 0x38bdf8 : 0x0ea5e9,
         transparent: true,
-        opacity: 0.48 - i * 0.055,
+        opacity: 0.44 - i * 0.05,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
     );
     const mesh = new THREE.Mesh(rg, rm);
-    mesh.position.y = -i * 0.04 + 0.15;
+    mesh.position.y = 0.25 - i * 0.04;
+    mesh.rotation.y = i * 1.15;
     undertowGroup.add(mesh);
     rings.push(mesh);
   }
-  const eyeMat = track(new THREE.MeshBasicMaterial({ color: 0x020617 }));
+  const eyeMat = track(new THREE.MeshBasicMaterial({ color: 0x020617, side: THREE.DoubleSide }));
   const eye = new THREE.Mesh(track(new THREE.CircleGeometry(34, 40)), eyeMat);
   eye.rotation.x = -Math.PI / 2;
   eye.position.y = 0.08;
@@ -115,11 +116,12 @@ export function createSeas5to7Scene(): Seas5to7Scene {
       undertowGroup.visible = boatZ <= -5450;
 
       if (cinderGroup.visible) {
-        ventRing.material.opacity = 0.5 + Math.sin(time * 2.8) * 0.22;
+        lavaMat.opacity = 0.5 + Math.sin(time * 2.8) * 0.22;
       }
       if (undertowGroup.visible) {
+        // Rings lie in the XZ plane after geometry.rotateX(-PI/2), so spin around Y.
         for (let i = 0; i < rings.length; i++) {
-          rings[i].rotation.z = time * (0.45 - i * 0.05);
+          rings[i].rotation.y = i * 1.15 + time * (0.55 - i * 0.06);
         }
       }
     },

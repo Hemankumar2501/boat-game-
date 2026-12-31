@@ -1,3 +1,4 @@
+export type { GameState } from './core/stateMachine';
 export type GamePhase = 'title' | 'playing' | 'paused';
 
 export type SeaState = 'calm' | 'swell' | 'choppy';

@@ -10,6 +10,8 @@ export type InputAction =
   | 'cycle_weather'
   | 'horn'
   | 'fire'
+  | 'fire_port'
+  | 'fire_starboard'
   | 'reset'
   | 'repair';
 
@@ -17,6 +19,7 @@ export interface HeldBoatControls {
   throttle: number;
   steer: number;
   boost: boolean;
+  brace?: boolean;
 }
 
 /**
@@ -79,6 +82,10 @@ export function resolveKeyDownAction(
       return 'horn';
     case 'KeyF':
       return 'fire';
+    case 'KeyQ':
+      return 'fire_port';
+    case 'KeyE':
+      return 'fire_starboard';
     case 'KeyR':
       return 'reset';
     default:
@@ -109,6 +116,7 @@ export function sampleHeldControls(
     out.throttle = 0;
     out.steer = 0;
     out.boost = false;
+    out.brace = false;
     return out;
   }
 
@@ -119,23 +127,26 @@ export function sampleHeldControls(
     (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
     (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
   const kbBoost = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  const kbBrace = keys.has('ControlLeft') || keys.has('ControlRight');
 
   out.throttle = Math.max(-1, Math.min(1, kbThrottle + touch.throttle));
   out.steer = Math.max(-1, Math.min(1, kbSteer + touch.steer));
   out.boost = kbBoost || touch.boost;
+  out.brace = kbBrace || Boolean(touch.brace);
   return out;
 }
 
 export interface InputRouterCallbacks {
   getState: () => GameState;
   onAction: (action: InputAction) => void;
+  onKeyUp?: (code: string) => void;
   onUserInteract?: () => void;
 }
 
 export interface InputRouter {
   keys: Set<string>;
   touch: HeldBoatControls;
-  setTouch: (throttle: number, steer: number, boost: boolean) => void;
+  setTouch: (throttle: number, steer: number, boost: boolean, brace?: boolean) => void;
   clear: () => void;
   dispose: () => void;
 }
@@ -145,13 +156,14 @@ export interface InputRouter {
  */
 export function createInputRouter(callbacks: InputRouterCallbacks): InputRouter {
   const keys = new Set<string>();
-  const touch: HeldBoatControls = { throttle: 0, steer: 0, boost: false };
+  const touch: HeldBoatControls = { throttle: 0, steer: 0, boost: false, brace: false };
 
   const clear = () => {
     keys.clear();
     touch.throttle = 0;
     touch.steer = 0;
     touch.boost = false;
+    touch.brace = false;
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -168,6 +180,8 @@ export function createInputRouter(callbacks: InputRouterCallbacks): InputRouter 
       e.preventDefault();
     }
 
+    // Add held key BEFORE dispatching so charge-on-hold (`F`) works cleanly
+    keys.add(e.code);
     const state = callbacks.getState();
     const action = resolveKeyDownAction(e.code, state, e.repeat);
     if (action) {
@@ -176,7 +190,6 @@ export function createInputRouter(callbacks: InputRouterCallbacks): InputRouter 
       return;
     }
 
-    keys.add(e.code);
     if (state === 'sailing' || state === 'combat') {
       callbacks.onUserInteract?.();
     }
@@ -184,6 +197,7 @@ export function createInputRouter(callbacks: InputRouterCallbacks): InputRouter 
 
   const onKeyUp = (e: KeyboardEvent) => {
     keys.delete(e.code);
+    callbacks.onKeyUp?.(e.code);
   };
 
   window.addEventListener('keydown', onKeyDown, { passive: false });
@@ -194,10 +208,11 @@ export function createInputRouter(callbacks: InputRouterCallbacks): InputRouter 
   return {
     keys,
     touch,
-    setTouch: (throttle, steer, boost) => {
+    setTouch: (throttle, steer, boost, brace = false) => {
       touch.throttle = throttle;
       touch.steer = steer;
       touch.boost = boost;
+      touch.brace = brace;
       callbacks.onUserInteract?.();
     },
     clear,

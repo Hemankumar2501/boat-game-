@@ -25,6 +25,7 @@ export interface BoatInput {
   throttle: number; // -1 (reverse) .. 0 .. +1 (full ahead)
   steer: number; // -1 (left/port) .. 0 .. +1 (right/starboard)
   boost: boolean;
+  brace?: boolean; // Ctrl: cut incoming damage by 60%, slower speed
 }
 
 export interface BoatState {
@@ -44,6 +45,12 @@ export interface BoatState {
   propAngle: number;
   distanceMeters: number;
   waveImpact: number; // 0..1 spray trigger impulse
+  // Phase 1 sailing feel: drifting, mini-boost & bracing
+  drifting: boolean;
+  driftCharge: number; // 0..1 accumulated while sliding
+  driftBoostTimer: number; // >0 mini-boost active after drift release
+  driftDir: number; // -1 port slide / +1 starboard slide
+  bracing: boolean;
 }
 
 export type MonsterPhase = 'inactive' | 'spawning' | 'active' | 'despawning' | 'dead';
@@ -74,6 +81,7 @@ export interface CombatHudSnapshot {
   calloutTone: 'neutral' | 'good' | 'danger' | 'warn';
   calloutAlpha: number;
   hitVignetteAlpha: number;
+  phase1?: import('./combat/combatEngine').Phase1CombatHud;
 }
 
 export interface HudSnapshot {

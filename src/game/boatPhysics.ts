@@ -1,4 +1,5 @@
 import type { BoatInput, BoatState, HudSnapshot, SeaPreset, WeatherEffects } from './types';
+import { COMBAT_CONFIG } from './combat/combatConfig';
 import { sampleWaveHeight } from './waves';
 
 export const BOAT_CONSTANTS = {
@@ -42,6 +43,11 @@ export function createInitialBoatState(): BoatState {
     propAngle: 0,
     distanceMeters: 0,
     waveImpact: 0,
+    drifting: false,
+    driftCharge: 0,
+    driftBoostTimer: 0,
+    driftDir: 0,
+    bracing: false,
   };
 }
 
@@ -62,7 +68,35 @@ export function stepBoatPhysics(
 
   const targetThrottle = Math.max(-1, Math.min(1, input.throttle));
   const targetSteer = Math.max(-1, Math.min(1, input.steer));
-  const boostMul = input.boost && targetThrottle > 0.1 ? BOAT_CONSTANTS.boostSpeedMultiplier : 1.0;
+  const isBracing = Boolean(input.brace);
+  state.bracing = isBracing;
+
+  // Drift: Shift + hard turn at speed slides the stern and charges a mini-boost on release
+  const wantsDrift =
+    !isBracing &&
+    input.boost &&
+    Math.abs(targetSteer) >= COMBAT_CONFIG.driftMinSteer &&
+    state.speed >= COMBAT_CONFIG.driftMinSpeed;
+  if (wantsDrift) {
+    state.drifting = true;
+    state.driftDir = Math.sign(targetSteer);
+    state.driftCharge = Math.min(1, state.driftCharge + dt / COMBAT_CONFIG.driftChargeTime);
+  } else {
+    if (state.drifting && state.driftCharge >= 0.35) {
+      state.driftBoostTimer = COMBAT_CONFIG.driftBoostDuration * (0.5 + 0.5 * state.driftCharge);
+    }
+    state.drifting = false;
+    state.driftCharge = Math.max(0, state.driftCharge - dt * 2.5);
+  }
+  state.driftBoostTimer = Math.max(0, state.driftBoostTimer - dt);
+
+  const boostMul = isBracing
+    ? COMBAT_CONFIG.braceSpeedMultiplier
+    : state.driftBoostTimer > 0
+      ? BOAT_CONSTANTS.boostSpeedMultiplier * COMBAT_CONFIG.driftBoostSpeedMul * 0.92
+      : input.boost && targetThrottle > 0.1
+        ? BOAT_CONSTANTS.boostSpeedMultiplier
+        : 1.0;
 
   // Heading basis vectors (heading 0 faces -Z)
   const preSinH = Math.sin(state.heading);
@@ -143,13 +177,17 @@ export function stepBoatPhysics(
       : 0;
 
   const targetYawRate =
-    -targetSteer * BOAT_CONSTANTS.maxYawRate * speedAuthority * directionSign +
+    -targetSteer *
+      BOAT_CONSTANTS.maxYawRate *
+      (state.drifting ? COMBAT_CONFIG.driftTurnMul : 1.0) *
+      speedAuthority *
+      directionSign +
     weathercock +
     gustTorque;
   state.yawRate += (targetYawRate - state.yawRate) * (1 - Math.exp(-BOAT_CONSTANTS.yawTurnResponse * dt));
   state.heading = normalizeAngle(state.heading + state.yawRate * dt);
 
-  // World-space movement (heading 0 faces -Z) + wind leeway lateral drift
+  // World-space movement (heading 0 faces -Z) + drift stern slide + wind leeway lateral drift
   const sinH = Math.sin(state.heading);
   const cosH = Math.cos(state.heading);
   const forwardX = -sinH;
@@ -161,6 +199,13 @@ export function stepBoatPhysics(
   const prevZ = state.z;
   state.x += forwardX * state.speed * dt;
   state.z += forwardZ * state.speed * dt;
+
+  if (state.drifting) {
+    // Stern kicks outward opposite the turn direction for juicy maritime drift arc
+    const slideSpeed = -state.driftDir * COMBAT_CONFIG.driftLateralSlide * Math.min(1, state.speed / 12);
+    state.x += rightX * slideSpeed * dt;
+    state.z += rightZ * slideSpeed * dt;
+  }
 
   if (weather && weather.driftFactor > 0.01) {
     const windSpeedMs = weather.windSpeedKnots * 0.5144;

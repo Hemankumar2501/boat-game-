@@ -12,6 +12,7 @@ export type InputAction =
   | 'fire'
   | 'fire_port'
   | 'fire_starboard'
+  | 'cine_advance'
   | 'reset'
   | 'repair';
 
@@ -45,6 +46,7 @@ export function resolveKeyDownAction(
   }
 
   if (state === 'cutscene') {
+    if (!repeat && (code === 'Enter' || code === 'Space')) return 'cine_advance';
     if (!repeat && code === 'KeyM') return 'toggle_mute';
     return null;
   }

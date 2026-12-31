@@ -16,7 +16,8 @@ test('input router routes keys strictly by GameState', () => {
   assert.equal(resolveKeyDownAction('KeyF', 'paused', false), null);
   assert.equal(resolveKeyDownAction('Escape', 'paused', false), 'toggle_pause');
   assert.equal(resolveKeyDownAction('KeyR', 'gameover', false), 'repair');
-  assert.equal(resolveKeyDownAction('Space', 'cutscene', false), null);
+  assert.equal(resolveKeyDownAction('Space', 'cutscene', false), 'cine_advance');
+  assert.equal(resolveKeyDownAction('Enter', 'cutscene', false), 'cine_advance');
   assert.equal(resolveKeyDownAction('KeyM', 'cutscene', false), 'toggle_mute');
   // Repeat keydowns never trigger one-shot actions
   assert.equal(resolveKeyDownAction('Space', 'sailing', true), null);

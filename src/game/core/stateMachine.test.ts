@@ -43,4 +43,8 @@ test('cutscene and port states pause gameplay input cleanly', () => {
   assert.equal(transitionGameState(sm, 'START_CUTSCENE'), 'cutscene');
   assert.equal(isPlayableState(sm.state), false);
   assert.equal(transitionGameState(sm, 'END_CUTSCENE'), 'sailing');
+
+  // Booting directly into ?cine=<id> still exits cleanly to sailing on END_CUTSCENE
+  const directCine = createStateMachine('cutscene');
+  assert.equal(transitionGameState(directCine, 'END_CUTSCENE'), 'sailing');
 });

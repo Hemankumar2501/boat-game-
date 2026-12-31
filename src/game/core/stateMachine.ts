@@ -36,7 +36,7 @@ export interface GameStateMachine {
 export function createStateMachine(initial: GameState = 'title'): GameStateMachine {
   return {
     state: initial,
-    returnState: initial === 'paused' ? 'sailing' : initial,
+    returnState: initial === 'paused' || initial === 'cutscene' ? 'sailing' : initial,
   };
 }
 
@@ -91,7 +91,10 @@ export function transitionGameState(
 
     case 'END_CUTSCENE':
       if (cur === 'cutscene') {
-        sm.state = sm.returnState === 'title' ? 'sailing' : sm.returnState;
+        sm.state =
+          sm.returnState === 'title' || sm.returnState === 'cutscene'
+            ? 'sailing'
+            : sm.returnState;
         sm.returnState = sm.state;
       }
       break;

@@ -5,11 +5,24 @@ import {
   getActiveRegion,
 } from './regions';
 
-test('getActiveRegion selects Seas 1-4 seamlessly by north coordinate', () => {
+test('getActiveRegion selects Seas 1-7 seamlessly by north coordinate', () => {
   assert.equal(getActiveRegion(0, -100).id, 'shiverglass');
   assert.equal(getActiveRegion(0, -1450).id, 'lanternfall');
   assert.equal(getActiveRegion(0, -2350).id, 'gallowgreen');
   assert.equal(getActiveRegion(0, -3250).id, 'thunderstair');
+  assert.equal(getActiveRegion(0, -4150).id, 'mirrormere');
+  assert.equal(getActiveRegion(0, -5050).id, 'cinder_shoals');
+  assert.equal(getActiveRegion(0, -5950).id, 'undertow');
+});
+
+test('Cinder Shoals applies heat damage reduced by brace; Undertow applies spiral swirl', () => {
+  const hotRaw = evaluateRegionSailingTwist('cinder_shoals', -10, -5050, 5, 0, [], [], 1.0, false);
+  const hotBraced = evaluateRegionSailingTwist('cinder_shoals', -10, -5050, 5, 0, [], [], 1.0, true);
+  assert.ok(hotRaw.heatDamage > 3.5);
+  assert.ok(hotBraced.heatDamage < hotRaw.heatDamage * 0.5);
+
+  const swirl = evaluateRegionSailingTwist('undertow', 120, -5980, 6, 0, [], [], 0.5, false);
+  assert.ok(Math.hypot(swirl.swirlVx, swirl.swirlVz) > 1.0);
 });
 
 test('Lanternfall scales fog density inversely with Stern Lamp level', () => {

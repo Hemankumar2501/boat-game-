@@ -21,6 +21,7 @@ import { getCutsceneById, OPENING_BELL_CUTSCENE } from './cinematics/shots';
 import { CineViewer } from './dev/CineViewer';
 import { DevPanel } from './dev/DevPanel';
 import { ChartModal } from './ui/ChartModal';
+import { FinaleCredits } from './ui/FinaleCredits';
 import { PortScreen } from './ui/PortScreen';
 import { BOUNTY_CONTRACTS, type FishSpecies } from './game/progression/activities';
 import {
@@ -172,6 +173,7 @@ export default function App() {
   const [activePortId, setActivePortId] = useState<string | null>(null);
   const [activeRegionId, setActiveRegionId] = useState<RegionId>('shiverglass');
   const [chartOpen, setChartOpen] = useState(false);
+  const [showFinaleCredits, setShowFinaleCredits] = useState(false);
   const saveRef = useRef(saveData);
   useEffect(() => {
     saveRef.current = saveData;
@@ -336,6 +338,13 @@ export default function App() {
             syncSaveToCombat(next, false);
             return next;
           });
+        } else if (ev.type === 'complete_story') {
+          setSaveData((prev) => ({
+            ...prev,
+            storyComplete: true,
+            logEntries: [...prev.logEntries.slice(-23), 'All seven bells answered. Reached the First Shore.'],
+          }));
+          setShowFinaleCredits(true);
         } else if (ev.type === 'handover_sailing') {
           endHandover = true;
         }
@@ -495,9 +504,20 @@ export default function App() {
       }));
       return;
     }
-    // Phase 5: Seas 2-4 Bell Shrines unlock Lamp / Root / Storm Bells!
+    // Phase 5 & 6: Seas 2-7 Bell Shrines unlock Lamp / Root / Storm / Glass / Forge / Tide Bells!
     for (const reg of REGIONS) {
       const lm = reg.landmarks.find((l) => l.id === activePortId);
+      if (lm?.bellShrine === 'tide') {
+        setActivePortId(null);
+        dispatchState('LEAVE_PORT');
+        setSaveData((prev) => ({
+          ...prev,
+          bellsRung: prev.bellsRung.includes('tide') ? prev.bellsRung : [...prev.bellsRung, 'tide'],
+          equippedBell: 'tide',
+        }));
+        launchCutscene('first_shore', false);
+        return;
+      }
       if (lm?.bellShrine && !saveRef.current.bellsRung.includes(lm.bellShrine)) {
         const bell = lm.bellShrine;
         setSaveData((prev) => ({
@@ -1051,7 +1071,14 @@ export default function App() {
           />
         )}
 
-        {sceneReady && devMode && !chartOpen && gameState !== 'cutscene' && gameState !== 'port' && (
+        {sceneReady && showFinaleCredits && (
+          <FinaleCredits
+            save={saveData}
+            onContinue={() => setShowFinaleCredits(false)}
+          />
+        )}
+
+        {sceneReady && devMode && !chartOpen && !showFinaleCredits && gameState !== 'cutscene' && gameState !== 'port' && (
           <DevPanel
             gameState={gameState}
             perf={perf}

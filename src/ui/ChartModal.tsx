@@ -152,7 +152,7 @@ export function ChartModal({
         <div className="p-4 sm:p-5 text-white min-h-[280px]">
           {tab === 'chart' && (
             <div className="flex flex-col gap-3">
-              {/* Seas 1-4 Fast-Sail Bar & Equipped Bell Switcher */}
+              {/* Seas 1-7 Fast-Sail Bar & Equipped Bell Switcher */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="region-selector">
                 {REGIONS.map((reg) => {
                   const active = reg.id === activeRegionId;
@@ -181,6 +181,21 @@ export function ChartModal({
                     </button>
                   );
                 })}
+                {save.bellsRung.length >= 7 && (
+                  <button
+                    type="button"
+                    data-testid="launch-finale-btn"
+                    onClick={() => {
+                      onClose();
+                      onReplayCutscene('first_shore');
+                    }}
+                    className="text-left rounded-md border border-[#fde047] bg-[#fde047]/18 hover:bg-[#fde047]/28 px-2.5 py-2 cursor-pointer"
+                  >
+                    <div className="text-[10px] font-mono text-[#fde047]">Finale</div>
+                    <div className="text-xs font-semibold text-[#fbf7ef] truncate">The First Shore</div>
+                    <div className="text-[9px] text-amber-100/80 truncate">Ring all 7 bells</div>
+                  </button>
+                )}
               </div>
 
               {save.bellsRung.length > 0 && (

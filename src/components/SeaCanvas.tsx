@@ -74,6 +74,7 @@ import {
   type RegionId,
 } from '../game/world/regions';
 import { createSeas2to4Scene } from '../render/world/seas2to4Scene';
+import { createSeas5to7Scene } from '../render/world/seas5to7Scene';
 import { createShiverglassScene } from '../render/world/shiverglassScene';
 import { loadIceCreatureModel } from '../game/iceCreatureLoader';
 import { createBoatCannon, createMonsterVisualSystem } from '../game/monsterModel';
@@ -487,6 +488,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const waterspouts = createThunderstairSpouts();
     const seas2to4 = createSeas2to4Scene(lanternLamps, kelpZones, waterspouts);
     scene.add(seas2to4.group);
+    const seas5to7 = createSeas5to7Scene();
+    scene.add(seas5to7.group);
     let lastRegionId: RegionId = 'shiverglass';
     let regionTwistActive: string | null = null;
     let regionFogOverride: number | null = null;
@@ -1128,6 +1131,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
             kelpZones,
             waterspouts,
             fixedDt,
+            boat.bracing,
           );
           regionFogOverride = twist.fogDensityOverride;
           if (twist.kelpGrabbed) {
@@ -1137,6 +1141,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
             boat.y += twist.liftDeltaY;
             boat.speed = Math.min(24, boat.speed + twist.surgeBoost);
             regionTwistActive = 'WATERSPOUT UPDRAFT!';
+          } else if (twist.heatDamage > 0) {
+            combat.boatHp = Math.max(1, combat.boatHp - twist.heatDamage);
+            regionTwistActive = boat.bracing ? 'SCORCHING WATER (BRACED)' : 'SCORCHING WATER — BRACE!';
+          } else if (twist.swirlVx !== 0 || twist.swirlVz !== 0) {
+            boat.x += twist.swirlVx;
+            boat.z += twist.swirlVz;
+            regionTwistActive = 'UNDERTOW SPIRAL CURRENT';
           } else if (curRegion.id === 'lanternfall') {
             regionTwistActive = `LAMP VISIBILITY · LV ${lampLevelScalar}`;
           } else {
@@ -1398,6 +1409,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
           timeOfDayRef.current === 'night' || timeOfDayRef.current === 'sunset',
         );
         seas2to4.update(simTime, dt, curAmp, curWaveSpd, boat.z);
+        seas5to7.update(simTime, boat.z);
 
         // Update wind-driven 3D rain streaks & wave splashes
         rain.update(
@@ -1913,6 +1925,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       props.handleRef.current = null;
       audio.dispose();
+      seas5to7.dispose();
       seas2to4.dispose();
       shiverglass.dispose();
       rain.dispose();

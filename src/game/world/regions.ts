@@ -9,7 +9,14 @@
 import type { BellId } from '../save/saveSystem';
 import type { SeaState, TimeOfDay, WeatherMode } from '../types';
 
-export type RegionId = 'shiverglass' | 'lanternfall' | 'gallowgreen' | 'thunderstair';
+export type RegionId =
+  | 'shiverglass'
+  | 'lanternfall'
+  | 'gallowgreen'
+  | 'thunderstair'
+  | 'mirrormere'
+  | 'cinder_shoals'
+  | 'undertow';
 
 export interface RegionLandmark {
   id: string;
@@ -198,6 +205,105 @@ export const REGIONS: RegionDef[] = [
       },
     ],
   },
+  {
+    id: 'mirrormere',
+    index: 5,
+    name: 'Mirrormere',
+    subtitle: 'Dead Calm & Stars at Noon',
+    centerX: 0,
+    centerZ: -4150,
+    spawnX: 0,
+    spawnZ: -3980,
+    radius: 420,
+    bellId: 'glass',
+    bellName: 'Glass Bell',
+    bossName: 'The Other Wren',
+    twistLabel: 'No wind — oar momentum & glassy reflection',
+    accentColor: '#e2e8f0',
+    defaultTime: 'night',
+    defaultWeather: 'clear',
+    defaultSea: 'calm',
+    landmarks: [
+      {
+        id: 'shard_quay',
+        name: 'Shard Quay',
+        subtitle: 'Mirror-Stone Pier',
+        x: 110,
+        z: -4180,
+        dockRadius: 48,
+        hasPort: true,
+        bellShrine: 'glass',
+        oddityTitle: 'Pool of Reflections',
+        oddityBody: 'Each sailor meets a reflection that speaks their fear. Strike the clear chime for the Glass Bell.',
+      },
+    ],
+  },
+  {
+    id: 'cinder_shoals',
+    index: 6,
+    name: 'Cinder Shoals',
+    subtitle: 'Black Sand & Lava Falls',
+    centerX: 0,
+    centerZ: -5050,
+    spawnX: 0,
+    spawnZ: -4880,
+    radius: 420,
+    bellId: 'forge',
+    bellName: 'Forge Bell',
+    bossName: 'The Muffler',
+    twistLabel: 'Thermal vents scorch hulls — brace or steer clear',
+    accentColor: '#fb923c',
+    defaultTime: 'sunset',
+    defaultWeather: 'breezy',
+    defaultSea: 'choppy',
+    landmarks: [
+      {
+        id: 'volcano_kitchen',
+        name: 'Caldera Kitchen',
+        subtitle: 'Public Volcano Stove (Pym Banned)',
+        x: -115,
+        z: -5080,
+        dockRadius: 48,
+        hasPort: true,
+        bellShrine: 'forge',
+        oddityTitle: 'The Iron Hearth Bell',
+        oddityBody: 'Steam rises from a cast bell cooled in magma. Claim the Forge Bell before Ash closes the strait.',
+      },
+    ],
+  },
+  {
+    id: 'undertow',
+    index: 7,
+    name: 'The Undertow',
+    subtitle: 'A Whirlpool the Size of a City',
+    centerX: 0,
+    centerZ: -5950,
+    spawnX: 0,
+    spawnZ: -5760,
+    radius: 480,
+    bellId: 'tide',
+    bellName: 'Tide Bell',
+    bossName: 'The Undertow',
+    twistLabel: 'Spiral inward current pulls around the Eye',
+    accentColor: '#38bdf8',
+    defaultTime: 'night',
+    defaultWeather: 'storm',
+    defaultSea: 'choppy',
+    landmarks: [
+      {
+        id: 'first_shore_gate',
+        name: 'Eye of the Tide',
+        subtitle: 'Threshold of the First Shore',
+        x: 0,
+        z: -5980,
+        dockRadius: 64,
+        hasPort: true,
+        bellShrine: 'tide',
+        oddityTitle: 'Ring All Seven Together',
+        oddityBody: 'No single hand can quiet the Undertow. Call the crew to sing it back to sleep.',
+      },
+    ],
+  },
 ];
 
 export function getRegionById(id: RegionId): RegionDef {
@@ -205,6 +311,9 @@ export function getRegionById(id: RegionId): RegionDef {
 }
 
 export function getActiveRegion(x: number, z: number): RegionDef {
+  if (z <= -5500) return REGIONS[6];
+  if (z <= -4600) return REGIONS[5];
+  if (z <= -3700) return REGIONS[4];
   if (z <= -2800) return REGIONS[3];
   if (z <= -1900) return REGIONS[2];
   if (z <= -1000) return REGIONS[1];
@@ -292,6 +401,11 @@ export interface TwistResult {
   spoutRiding: boolean;
   liftDeltaY: number;
   surgeBoost: number;
+  /** Cinder Shoals thermal heat damage per tick (reduced by Brace) */
+  heatDamage: number;
+  /** Undertow inward spiral current delta */
+  swirlVx: number;
+  swirlVz: number;
 }
 
 export function evaluateRegionSailingTwist(
@@ -303,6 +417,7 @@ export function evaluateRegionSailingTwist(
   kelpZones: readonly KelpZone[],
   spouts: readonly Waterspout[],
   dt: number,
+  boatBracing = false,
 ): TwistResult {
   const res: TwistResult = {
     fogDensityOverride: null,
@@ -311,6 +426,9 @@ export function evaluateRegionSailingTwist(
     spoutRiding: false,
     liftDeltaY: 0,
     surgeBoost: 0,
+    heatDamage: 0,
+    swirlVx: 0,
+    swirlVz: 0,
   };
 
   if (regionId === 'lanternfall') {
@@ -342,6 +460,32 @@ export function evaluateRegionSailingTwist(
         res.surgeBoost = 9.0 * dt;
         break;
       }
+    }
+    return res;
+  }
+
+  if (regionId === 'cinder_shoals') {
+    // Thermal vents near the center shoals scorch unprotected hulls
+    const distVent = Math.hypot(boatX + 20, boatZ + 5050);
+    if (distVent <= 95) {
+      res.heatDamage = (boatBracing ? 1.6 : 4.2) * dt;
+    }
+    return res;
+  }
+
+  if (regionId === 'undertow') {
+    // City-sized spiral whirlpool pulls inward & tangentially around (0, -5980)
+    const cx = 0;
+    const cz = -5980;
+    const dx = cx - boatX;
+    const dz = cz - boatZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 32 && dist < 340) {
+      const nx = dx / dist;
+      const nz = dz / dist;
+      // Tangential swirl + gentle inward drift
+      res.swirlVx = (nx * 2.2 - nz * 4.5) * dt;
+      res.swirlVz = (nz * 2.2 + nx * 4.5) * dt;
     }
     return res;
   }

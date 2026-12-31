@@ -53,6 +53,8 @@ export interface SaveDataV1 {
   discoveredIslands: string[];
   seenCutscenes: string[];
   visitedOddities: string[];
+  wardensSpared: string[];
+  storyComplete: boolean;
   hoarfatherFreed: boolean;
   upgrades: ShipUpgrades;
   mealBuff: MealBuffId | null;
@@ -78,6 +80,8 @@ export function createDefaultSave(captainName = 'Wren Halloway'): SaveDataV1 {
     discoveredIslands: [],
     seenCutscenes: [],
     visitedOddities: [],
+    wardensSpared: [],
+    storyComplete: false,
     hoarfatherFreed: false,
     upgrades: { hullLevel: 0, gunLevel: 0, lampLevel: 0 },
     mealBuff: null,
@@ -207,6 +211,8 @@ export function migrateSave(raw: unknown): SaveDataV1 {
     discoveredIslands: cleanStringArray(obj.discoveredIslands),
     seenCutscenes,
     visitedOddities: cleanStringArray(obj.visitedOddities),
+    wardensSpared: cleanStringArray(obj.wardensSpared),
+    storyComplete: Boolean(obj.storyComplete),
     hoarfatherFreed: Boolean(obj.hoarfatherFreed),
     upgrades: {
       hullLevel: clampInt(upgradesObj.hullLevel, 0, 0, 3),

@@ -218,7 +218,11 @@ export function CutsceneOverlay({
                 transition: 'opacity 0.2s linear',
               }}
             >
-              {snapshot.cutsceneId === 'hoarfather_reveal' ? 'THE HOARFATHER' : 'PELAGIC'}
+              {snapshot.cutsceneId === 'hoarfather_reveal'
+                ? 'THE HOARFATHER'
+                : snapshot.cutsceneId === 'first_shore'
+                  ? 'THE FIRST SHORE'
+                  : 'PELAGIC'}
             </h1>
             <svg viewBox="0 0 420 28" className="w-[260px] sm:w-[400px] h-7 mt-1 overflow-visible">
               <path
@@ -251,7 +255,9 @@ export function CutsceneOverlay({
             >
               {snapshot.cutsceneId === 'hoarfather_reveal'
                 ? 'Keeper Who Would Not Leave'
-                : 'Seven Drowned Bells'}
+                : snapshot.cutsceneId === 'first_shore'
+                  ? 'The Endless Sea Folds Back'
+                  : 'Seven Drowned Bells'}
             </p>
           </div>
         </div>

@@ -11,17 +11,20 @@ import { advanceFixedStep, createFixedStepClock, resetFixedStepClock } from '../
 import { sampleHeldControls } from '../game/core/inputRouter';
 import { createPerfMonitor } from '../game/core/perfMonitor';
 import { isPlayableState, type GameState } from '../game/core/stateMachine';
+import { COMBAT_CONFIG } from '../game/combat/combatConfig';
 import {
+  attemptPerfectReload,
   buildCombatHudSnapshot,
   createInitialCombatState,
-  firePlayerShot,
+  fireBowChaser,
+  fireBroadside,
   getMonsterHitCenter,
-  MONSTER_CONSTANTS,
   repairBoat as repairCombatBoat,
   resetCombatState,
-  stepMonsterCombat,
+  stepCombat,
   toggleMonsterSpawner,
-} from '../game/monsterCombat';
+  triggerBellOrHorn,
+} from '../game/combat/combatEngine';
 import {
   SEA_PRESETS,
   type BoatInput,
@@ -150,7 +153,8 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
     const boat = createInitialBoatState();
     const weather = createInitialWeatherState(weatherModeRef.current);
     const combat = createInitialCombatState();
-    const liveInput: BoatInput = { throttle: 0, steer: 0, boost: false };
+    const liveInput: BoatInput = { throttle: 0, steer: 0, boost: false, brace: false };
+    let touchRepairHolding = false;
     let pointerScreenX = 0;
     let pointerScreenY = 0;
     let hasPointer = false;
@@ -262,13 +266,23 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
     };
 
     const triggerHorn = () => {
-      audio.playHorn();
+      audio.unlock();
+      const mode = triggerBellOrHorn(combat, boat);
+      if (mode === 'horn') {
+        audio.playHorn();
+      }
+      if (combat.events.length > 0) {
+        playCombatEventsAudio(audio, combat.events);
+        combat.events.length = 0;
+        pushHudNow();
+      }
     };
 
     const resetBoat = () => {
       Object.assign(boat, createInitialBoatState());
       resetCombatState(combat, true);
       resetFixedStepClock(clock);
+      touchRepairHolding = false;
       scrollX = 0;
       for (const p of sprayPool) p.active = false;
       pushHudNow();
@@ -296,19 +310,32 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
       const muzzleX = boat.x - Math.sin(boat.heading) * 2.2;
       const muzzleY = boat.y + 1.4;
       const muzzleZ = boat.z - Math.cos(boat.heading) * 2.2;
-      if (firePlayerShot(combat, muzzleX, muzzleY, muzzleZ, targetX, targetY, targetZ)) {
+      const res = fireBowChaser(combat, boat, muzzleX, muzzleY, muzzleZ, targetX, targetY, targetZ, 0);
+      if (res !== 'ignored') {
         playCombatEventsAudio(audio, combat.events);
         combat.events.length = 0;
-        for (let k = 0; k < 10; k++) {
-          emitSpray(
-            lastBoatScreenX + 52,
-            lastBoatScreenY - 12,
-            90 + Math.random() * 140,
-            -50 - Math.random() * 90,
-            0.35 + Math.random() * 0.25,
-            3 + Math.random() * 3,
-          );
+        if (res === 'fired') {
+          for (let k = 0; k < 10; k++) {
+            emitSpray(
+              lastBoatScreenX + 52,
+              lastBoatScreenY - 12,
+              90 + Math.random() * 140,
+              -50 - Math.random() * 90,
+              0.35 + Math.random() * 0.25,
+              3 + Math.random() * 3,
+            );
+          }
         }
+        pushHudNow();
+      }
+    };
+
+    const fireSide = (side: 'port' | 'starboard') => {
+      if (!isPlayableState(stateRef.current)) return;
+      audio.unlock();
+      if (fireBroadside(combat, boat, side) !== 'ignored') {
+        playCombatEventsAudio(audio, combat.events);
+        combat.events.length = 0;
         pushHudNow();
       }
     };
@@ -324,6 +351,27 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
       resetBoat,
       toggleMonster,
       fireShot,
+      beginBowCharge: () => {
+        if (combat.bow.remaining > 0) {
+          if (attemptPerfectReload(combat, 'bow') !== 'ignored') {
+            playCombatEventsAudio(audio, combat.events);
+            combat.events.length = 0;
+            pushHudNow();
+          }
+        } else {
+          fireShot();
+        }
+      },
+      releaseBowCharge: () => {},
+      firePort: () => fireSide('port'),
+      fireStarboard: () => fireSide('starboard'),
+      setTouchRepair: (holding: boolean) => {
+        touchRepairHolding = holding;
+      },
+      fillResolve: () => {
+        combat.resolve = COMBAT_CONFIG.resolveMax;
+        pushHudNow();
+      },
       repairBoat,
       resetOrbit: () => {},
       unlockAudio: () => audio.unlock(),
@@ -593,7 +641,10 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
           stepBoatPhysics(boat, liveInput, simTime, fixedDt, activeSeaPreset, weatherEffects);
           scrollX += boat.speed * fixedDt * 16;
 
-          const cEvents = stepMonsterCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd);
+          const cEvents = stepCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd, {
+            repairHeld: isPlayable && ((router?.keys.has('KeyT') ?? false) || touchRepairHolding),
+            bowChargeHeld: false,
+          });
           if (cEvents.length > 0) {
             playCombatEventsAudio(audio, cEvents);
             for (const ev of cEvents) {
@@ -882,7 +933,7 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
           if (combat.phase !== 'inactive' && cameraModeRef.current !== 'helm') {
             ctx.save();
             ctx.translate(boatX + 34 * boatScale, renderedBoatY - 22 * boatScale);
-            ctx.fillStyle = combat.ammo > 0 ? '#10b981' : '#ef4444';
+            ctx.fillStyle = combat.bow.remaining <= 0 ? '#10b981' : '#ef4444';
             ctx.beginPath();
             ctx.arc(0, 2, 5 * boatScale, 0, Math.PI * 2);
             ctx.fill();
@@ -946,18 +997,18 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
         ctx.fill();
         // Lock ring
         if (lockedNow) {
-          ctx.strokeStyle = combat.ammo > 0 ? '#fde047' : '#94a3b8';
+          ctx.strokeStyle = combat.bow.remaining <= 0 ? '#fde047' : '#94a3b8';
           ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.arc(0, -46, 62, 0, Math.PI * 2);
+          ctx.arc(0, -46, 52, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
 
-        // Active fish projectiles & water telegraph ring
+        // Active meteor projectiles & water telegraph ring
         const rightX = Math.cos(boat.heading);
         const rightZ = -Math.sin(boat.heading);
-        for (const f of combat.fishes) {
+        for (const f of combat.meteors) {
           if (!f.active) continue;
           const u = Math.min(1, f.elapsed / Math.max(0.01, f.flightTime));
           const relTargetX = (f.targetX - boat.x) * rightX + (f.targetZ - boat.z) * rightZ;
@@ -1000,12 +1051,12 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
         // Player cannon tracer shots
         for (const s of combat.shots) {
           if (!s.active) continue;
-          const p = Math.min(1, s.distTraveled / Math.max(1, MONSTER_CONSTANTS.preferredRange));
+          const p = Math.min(1, s.distTraveled / Math.max(1, COMBAT_CONFIG.bossPreferredRange));
           const sx = lastBoatScreenX + 52 + (lastMonsterScreenX - (lastBoatScreenX + 52)) * p;
           const sy = lastBoatScreenY - 18 + (lastMonsterScreenY - (lastBoatScreenY - 18)) * p;
-          ctx.fillStyle = '#fff7cc';
+          ctx.fillStyle = s.kind === 'broadside' ? '#94a3b8' : s.kind === 'charged' ? '#fde047' : '#fff7cc';
           ctx.beginPath();
-          ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+          ctx.arc(sx, sy, s.kind === 'charged' ? 8 : 5.5, 0, Math.PI * 2);
           ctx.fill();
         }
       } else if (lastLocked2D) {

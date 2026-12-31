@@ -21,6 +21,7 @@ interface DevPanelProps {
   weatherMode: WeatherMode;
   cameraMode: CameraMode;
   onToggleMonster: () => void;
+  onFillResolve: () => void;
   onSeaStateChange: (s: SeaState) => void;
   onTimeOfDayChange: (t: TimeOfDay) => void;
   onWeatherModeChange: (w: WeatherMode) => void;
@@ -51,7 +52,7 @@ export function DevPanel(props: DevPanelProps) {
     <aside
       data-testid="dev-panel"
       aria-label="Developer tools"
-      className="fixed left-3 bottom-20 lg:bottom-3 z-40 pointer-events-auto max-w-[calc(100vw-24px)] sm:w-[272px] rounded-md bg-[rgba(5,14,24,0.9)] border border-amber-400/35 text-white shadow-[0_12px_36px_rgba(0,0,0,0.55)]"
+      className="fixed right-3 bottom-32 lg:bottom-3 z-40 pointer-events-auto max-w-[calc(100vw-24px)] sm:w-[272px] rounded-md bg-[rgba(5,14,24,0.9)] border border-amber-400/35 text-white shadow-[0_12px_36px_rgba(0,0,0,0.55)]"
     >
       <button
         type="button"
@@ -89,24 +90,37 @@ export function DevPanel(props: DevPanelProps) {
             </div>
           </div>
 
-          {/* Monster Spawner (moved out of main player HUD) */}
-          <button
-            type="button"
-            data-testid="monster-spawner-btn"
-            aria-pressed={props.monsterActive}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              props.onToggleMonster();
-            }}
-            className={`w-full py-2 px-3 rounded border text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              props.monsterActive
-                ? 'bg-rose-600/90 hover:bg-rose-500 border-rose-300/60 text-white'
-                : 'bg-white/10 hover:bg-white/15 border-amber-300/45 text-amber-200'
-            }`}
-          >
-            <Skull className="w-3.5 h-3.5" aria-hidden="true" />
-            {props.monsterActive ? 'Dismiss Ice Creature' : 'Spawn Ice Creature'}
-          </button>
+          {/* Monster Spawner & Phase 1 Resolve debug trigger (moved out of main player HUD) */}
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              data-testid="monster-spawner-btn"
+              aria-pressed={props.monsterActive}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onToggleMonster();
+              }}
+              className={`flex-1 py-2 px-2.5 rounded border text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                props.monsterActive
+                  ? 'bg-rose-600/90 hover:bg-rose-500 border-rose-300/60 text-white'
+                  : 'bg-white/10 hover:bg-white/15 border-amber-300/45 text-amber-200'
+              }`}
+            >
+              <Skull className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {props.monsterActive ? 'Dismiss Boss' : 'Spawn Boss'}
+            </button>
+            <button
+              type="button"
+              data-testid="fill-resolve-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onFillResolve();
+              }}
+              className="py-2 px-2.5 rounded border text-[11px] font-mono font-semibold bg-sky-500/20 hover:bg-sky-500/30 border-sky-300/45 text-sky-200 cursor-pointer whitespace-nowrap"
+            >
+              Res 100
+            </button>
+          </div>
 
           {/* Environment quick toggles */}
           <div className="flex flex-col gap-1.5">

@@ -17,17 +17,21 @@ import { advanceFixedStep, createFixedStepClock, resetFixedStepClock } from '../
 import { sampleHeldControls, type InputRouter } from '../game/core/inputRouter';
 import { createPerfMonitor, type PerfSnapshot } from '../game/core/perfMonitor';
 import { isPlayableState, type GameState } from '../game/core/stateMachine';
+import { COMBAT_CONFIG } from '../game/combat/combatConfig';
 import {
+  attemptPerfectReload,
   buildCombatHudSnapshot,
   createInitialCombatState,
-  firePlayerShot,
+  fireBowChaser,
+  fireBroadside,
   getMonsterHitCenter,
-  MONSTER_CONSTANTS,
+  getReloadProgress,
   repairBoat as repairCombatBoat,
   resetCombatState,
-  stepMonsterCombat,
+  stepCombat,
   toggleMonsterSpawner,
-} from '../game/monsterCombat';
+  triggerBellOrHorn,
+} from '../game/combat/combatEngine';
 import { loadIceCreatureModel } from '../game/iceCreatureLoader';
 import { createBoatCannon, createMonsterVisualSystem } from '../game/monsterModel';
 import { loadVocShipModel, VOC_SHIP_CONFIG, type VocShipRig } from '../game/vocShipLoader';
@@ -62,6 +66,12 @@ export interface SeaCanvasHandle {
   resetBoat: () => void;
   toggleMonster: () => void;
   fireShot: () => void;
+  beginBowCharge: () => void;
+  releaseBowCharge: () => void;
+  firePort: () => void;
+  fireStarboard: () => void;
+  setTouchRepair: (holding: boolean) => void;
+  fillResolve: () => void;
   repairBoat: () => void;
   resetOrbit: () => void;
   unlockAudio: () => void;
@@ -74,6 +84,7 @@ export interface SeaCanvasProps {
   weatherMode: WeatherMode;
   cameraMode: CameraMode;
   muted: boolean;
+  shakeScale: number;
   inputRouterRef: React.MutableRefObject<InputRouter | null>;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onAimLockChange?: (locked: boolean) => void;
@@ -131,6 +142,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
   const weatherModeRef = useRef(props.weatherMode);
   const cameraModeRef = useRef(props.cameraMode);
   const mutedRef = useRef(props.muted);
+  const shakeScaleRef = useRef(props.shakeScale);
 
   const callbacksRef = useRef({
     onHudUpdate: props.onHudUpdate,
@@ -163,6 +175,10 @@ export function SeaCanvas(props: SeaCanvasProps) {
   useEffect(() => {
     mutedRef.current = props.muted;
   }, [props.muted]);
+
+  useEffect(() => {
+    shakeScaleRef.current = props.shakeScale;
+  }, [props.shakeScale]);
 
   useEffect(() => {
     callbacksRef.current = {
@@ -399,12 +415,17 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const aimWorldTarget = new THREE.Vector3(0, 4, -38);
     const _monsterSphereCenter = new THREE.Vector3();
-    const _monsterSphere = new THREE.Sphere(_monsterSphereCenter, MONSTER_CONSTANTS.monsterHitRadius + 1.5);
+    const _monsterSphere = new THREE.Sphere(_monsterSphereCenter, COMBAT_CONFIG.bossHitRadius + 1.5);
     const _muzzleWorldPos = new THREE.Vector3();
     const _rayHit = new THREE.Vector3();
     let aimHoveredMonster = false;
     let lastReportedLock = false;
     let hasMovedPointer = false;
+    let keyBowChargeActive = false;
+    let mouseBowChargeActive = false;
+    let touchRepairHolding = false;
+    let latestWindDirX = 0.45;
+    let latestWindDirZ = 0.25;
     // Fixed 60 Hz clock & rolling FPS monitor
     const clock = createFixedStepClock();
     const perfMonitor = createPerfMonitor(450);
@@ -433,7 +454,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
     let curStarOp = initialAtmo.starOpacity;
     let curBoatLight = initialAtmo.boatLightIntensity;
 
-    const liveInput: BoatInput = { throttle: 0, steer: 0, boost: false };
+    const liveInput: BoatInput = { throttle: 0, steer: 0, boost: false, brace: false };
 
     const syncCombatState = () => {
       const mActive = combat.phase === 'spawning' || combat.phase === 'active';
@@ -472,7 +493,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
       const hc = getMonsterHitCenter(combat);
       _monsterSphereCenter.set(hc.x, hc.y, hc.z);
-      _monsterSphere.radius = MONSTER_CONSTANTS.monsterHitRadius + 1.5;
+      _monsterSphere.radius = COMBAT_CONFIG.bossHitRadius + 1.5;
 
       if (!hasMovedPointer) {
         // Default keyboard/touch aim tracks gently toward monster center
@@ -499,26 +520,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
       }
     };
 
-    const triggerHorn = () => {
-      audio.playHorn();
-      spray.burstHornWake(boat, simTime, vocHullScale);
-    };
-
-    const resetBoat = () => {
-      const fresh = createInitialBoatState();
-      Object.assign(boat, fresh);
-      resetCombatState(combat, true);
-      resetFixedStepClock(clock);
-      spray.reset();
-      orbitYaw = 0;
-      orbitPitch = 0;
-      pushHudNow();
-    };
-
-    const toggleMonster = () => {
-      audio.unlock();
-      ensureIceCreatureLoaded();
-      toggleMonsterSpawner(combat, boat, simTime, curAmp, curWaveSpd);
+    const flushImmediateEvents = () => {
+      if (combat.events.length === 0) return;
       playCombatEventsAudio(audio, combat.events);
       monsterVisuals.update(
         combat,
@@ -531,41 +534,91 @@ export function SeaCanvas(props: SeaCanvasProps) {
         curAmp,
         curWaveSpd,
         aimHoveredMonster,
+        latestWindDirX,
+        latestWindDirZ,
       );
       combat.events.length = 0;
       pushHudNow();
     };
 
-    const fireShot = () => {
+    const triggerHorn = () => {
+      audio.unlock();
+      const mode = triggerBellOrHorn(combat, boat);
+      if (mode === 'horn') {
+        audio.playHorn();
+      }
+      spray.burstHornWake(boat, simTime, vocHullScale);
+      flushImmediateEvents();
+    };
+
+    const resetBoat = () => {
+      const fresh = createInitialBoatState();
+      Object.assign(boat, fresh);
+      resetCombatState(combat, true);
+      resetFixedStepClock(clock);
+      keyBowChargeActive = false;
+      mouseBowChargeActive = false;
+      touchRepairHolding = false;
+      spray.reset();
+      orbitYaw = 0;
+      orbitPitch = 0;
+      pushHudNow();
+    };
+
+    const toggleMonster = () => {
+      audio.unlock();
+      ensureIceCreatureLoaded();
+      toggleMonsterSpawner(combat, boat, simTime, curAmp, curWaveSpd);
+      keyBowChargeActive = false;
+      mouseBowChargeActive = false;
+      flushImmediateEvents();
+    };
+
+    const fireBowNow = (chargeSec: number) => {
       if (!isPlayableState(stateRef.current)) return;
       audio.unlock();
       updateAimTarget();
       cannon.getMuzzleWorldPos(_muzzleWorldPos);
-      const fired = firePlayerShot(
+      const res = fireBowChaser(
         combat,
+        boat,
         _muzzleWorldPos.x,
         _muzzleWorldPos.y,
         _muzzleWorldPos.z,
         aimWorldTarget.x,
         aimWorldTarget.y,
         aimWorldTarget.z,
+        chargeSec,
       );
-      if (fired) {
-        playCombatEventsAudio(audio, combat.events);
-        monsterVisuals.update(
-          combat,
-          combat.events,
-          boat.x,
-          boat.y,
-          boat.z,
-          simTime,
-          0.016,
-          curAmp,
-          curWaveSpd,
-          aimHoveredMonster,
-        );
-        combat.events.length = 0;
-        pushHudNow();
+      if (res !== 'ignored') {
+        flushImmediateEvents();
+      }
+    };
+
+    const beginBowCharge = () => {
+      if (!isPlayableState(stateRef.current)) return;
+      if (combat.phase !== 'active' && combat.phase !== 'spawning') return;
+      audio.unlock();
+      if (combat.bow.remaining > 0) {
+        if (attemptPerfectReload(combat, 'bow') !== 'ignored') {
+          flushImmediateEvents();
+        }
+        return;
+      }
+      keyBowChargeActive = true;
+    };
+
+    const releaseBowCharge = () => {
+      if (!keyBowChargeActive) return;
+      keyBowChargeActive = false;
+      fireBowNow(combat.bowChargeTimer);
+    };
+
+    const fireSide = (side: 'port' | 'starboard') => {
+      if (!isPlayableState(stateRef.current)) return;
+      audio.unlock();
+      if (fireBroadside(combat, boat, side) !== 'ignored') {
+        flushImmediateEvents();
       }
     };
 
@@ -579,7 +632,18 @@ export function SeaCanvas(props: SeaCanvasProps) {
       triggerHorn,
       resetBoat,
       toggleMonster,
-      fireShot,
+      fireShot: () => fireBowNow(0),
+      beginBowCharge,
+      releaseBowCharge,
+      firePort: () => fireSide('port'),
+      fireStarboard: () => fireSide('starboard'),
+      setTouchRepair: (holding: boolean) => {
+        touchRepairHolding = holding;
+      },
+      fillResolve: () => {
+        combat.resolve = COMBAT_CONFIG.resolveMax;
+        pushHudNow();
+      },
       repairBoat,
       resetOrbit: () => {
         orbitYaw = 0;
@@ -605,7 +669,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
         (combat.phase === 'active' || combat.phase === 'spawning');
 
       if (monsterFight && e.button === 0 && e.pointerType === 'mouse') {
-        fireShot();
+        if (combat.bow.remaining > 0) {
+          if (attemptPerfectReload(combat, 'bow') !== 'ignored') {
+            flushImmediateEvents();
+          }
+        } else {
+          mouseBowChargeActive = true;
+        }
         return;
       }
 
@@ -626,12 +696,19 @@ export function SeaCanvas(props: SeaCanvasProps) {
       orbitPitch = THREE.MathUtils.clamp(orbitPitch + dy * 0.004, -0.25, 0.55);
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (mouseBowChargeActive && e.button === 0) {
+        mouseBowChargeActive = false;
+        fireBowNow(combat.bowChargeTimer);
+      }
       isDragging = false;
     };
 
     const onBlurDrag = () => {
       isDragging = false;
+      keyBowChargeActive = false;
+      mouseBowChargeActive = false;
+      touchRepairHolding = false;
     };
 
     const onContextMenu = (e: MouseEvent) => {
@@ -747,7 +824,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
             liveInput.throttle = 0;
             liveInput.steer = 0;
             liveInput.boost = false;
+            liveInput.brace = false;
           }
+
+          latestWindDirX = weatherEffects.windDirX;
+          latestWindDirZ = weatherEffects.windDirZ;
 
           stepBoatPhysics(boat, liveInput, simTime, fixedDt, stepSeaPreset, weatherEffects);
 
@@ -762,7 +843,15 @@ export function SeaCanvas(props: SeaCanvasProps) {
             combat.mouthWorldPos = null;
           }
 
-          const combatEvents = stepMonsterCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd);
+          const repairHeld =
+            isPlayable && ((router?.keys.has('KeyT') ?? false) || touchRepairHolding);
+          const bowChargeHeld =
+            isPlayable && (keyBowChargeActive || mouseBowChargeActive);
+
+          const combatEvents = stepCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd, {
+            repairHeld,
+            bowChargeHeld,
+          });
           if (combatEvents.length > 0) {
             playCombatEventsAudio(audio, combatEvents);
             monsterVisuals.update(
@@ -776,6 +865,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
               curAmp,
               curWaveSpd,
               aimHoveredMonster,
+              latestWindDirX,
+              latestWindDirZ,
             );
             if (
               combatEvents.some(
@@ -785,6 +876,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
                   ev.type === 'fish_hit_boat' ||
                   ev.type === 'fish_dodged' ||
                   ev.type === 'reload_complete' ||
+                  ev.type === 'perfect_reload' ||
+                  ev.type === 'reload_jammed' ||
+                  ev.type === 'ram_hit' ||
+                  ev.type === 'repair_complete' ||
+                  ev.type === 'resolve_bell_full' ||
+                  ev.type === 'resolve_bell_small' ||
+                  ev.type === 'resolve_bell_impact' ||
                   ev.type === 'boat_sunk',
               )
             ) {
@@ -829,9 +927,9 @@ export function SeaCanvas(props: SeaCanvasProps) {
         if (showCannon) {
           cannon.aimAtWorld(aimWorldTarget, boatRoot, dt);
         }
-        const reloadProgress =
-          combat.ammo > 0 ? 1 : 1 - combat.reloadTimer / MONSTER_CONSTANTS.reloadDuration;
-        cannon.update(combat.ammo, reloadProgress, combat.cannonRecoil, showCannon, simTime);
+        const reloadProgress = getReloadProgress(combat.bow);
+        const chargeRatio = combat.bowCharging ? combat.bowChargeTimer / COMBAT_CONFIG.bowChargedMaxTime : 0;
+        cannon.update(combat.bow.remaining <= 0 ? 1 : 0, reloadProgress, combat.cannonRecoil, showCannon, simTime, chargeRatio);
 
         // Keep VFX particles & animations running smoothly even on frames with no combat events
         combat.events.length = 0;
@@ -846,6 +944,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
           curAmp,
           curWaveSpd,
           aimHoveredMonster,
+          latestWindDirX,
+          latestWindDirZ,
         );
 
         // Update ocean shader uniforms centered on the boat in true world space
@@ -879,7 +979,16 @@ export function SeaCanvas(props: SeaCanvasProps) {
           atmo.waterFoamColor,
         );
 
-        // Update procedural sea, engine, rain & wind audio
+        // Update procedural sea, engine, rain, wind & layered combat tension audio
+        const combatTension =
+          combat.phase === 'active' || combat.phase === 'spawning'
+            ? Math.min(
+                1.0,
+                0.55 +
+                  (1 - combat.monsterHp / Math.max(1, combat.monsterMaxHp)) * 0.3 +
+                  (combat.windupTimer > 0 ? 0.25 : 0),
+              )
+            : 0;
         audio.update(
           simTime,
           boat.speed,
@@ -889,10 +998,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
           false,
           weatherEffects.rainIntensity,
           weatherEffects.windSpeedKnots,
+          combatTension,
         );
         syncCombatState();
       } else {
-        audio.update(simTime, 0, 0, curAmp, 0, true, weather.rainIntensity, weather.windSpeedKnots);
+        audio.update(simTime, 0, 0, curAmp, 0, true, weather.rainIntensity, weather.windSpeedKnots, 0);
       }
 
       // Smoothly transition atmosphere (Time of Day + Dynamic Weather overcast/fog/lightning)
@@ -1138,8 +1248,14 @@ export function SeaCanvas(props: SeaCanvasProps) {
       }
 
       camera.position.copy(_currentCamPos);
-      if (combat.screenShake > 0.01) {
-        const mag = combat.screenShake * 0.58;
+      // Dramatic low-wide camera flare during full Resolve Frost Bell attack!
+      if (combat.bellOverlayTimer > 0.15) {
+        const bellEnv = Math.sin(Math.min(1, combat.bellOverlayTimer / COMBAT_CONFIG.resolveFullOverlaySec) * Math.PI);
+        camera.position.y = Math.max(boat.y + 2.2, camera.position.y - bellEnv * 1.45);
+        targetFov += bellEnv * 8.5;
+      }
+      if (combat.screenShake > 0.01 && shakeScaleRef.current > 0.01) {
+        const mag = combat.screenShake * 0.58 * shakeScaleRef.current;
         camera.position.x += Math.sin(simTime * 61) * mag;
         camera.position.y += Math.cos(simTime * 71) * mag;
       }

@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   Crosshair,
   Heart,
   Pause,
   Play,
   RotateCcw,
   Settings,
+  Shield,
   ShieldAlert,
   Skull,
   Volume2,
   VolumeX,
   Wind,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -34,6 +37,7 @@ interface MaritimeHudProps {
   weatherMode: WeatherMode;
   cameraMode: CameraMode;
   muted: boolean;
+  shakeScale: number;
   settingsOpen: boolean;
   aimLocked: boolean;
   onStart: () => void;
@@ -44,14 +48,18 @@ interface MaritimeHudProps {
   onHorn: () => void;
   onToggleMonster: () => void;
   onFireShot: () => void;
+  onFirePort: () => void;
+  onFireStarboard: () => void;
+  onSetTouchRepair: (holding: boolean) => void;
   onRepairBoat: () => void;
+  onShakeScaleChange: (scale: number) => void;
   onSeaStateChange: (s: SeaState) => void;
   onTimeOfDayChange: (t: TimeOfDay) => void;
   onWeatherModeChange: (w: WeatherMode) => void;
   onCameraModeChange: (c: CameraMode) => void;
   onToggleMute: () => void;
   onToggleSettings: () => void;
-  onTouchControl: (throttle: number, steer: number, boost: boolean) => void;
+  onTouchControl: (throttle: number, steer: number, boost: boolean, brace?: boolean) => void;
 }
 
 const SEA_OPTIONS: SeaState[] = ['calm', 'swell', 'choppy'];
@@ -73,19 +81,25 @@ export function MaritimeHud(props: MaritimeHudProps) {
     weatherMode,
     cameraMode,
     muted,
+    shakeScale,
     settingsOpen,
     aimLocked,
   } = props;
 
   const isPlayable = gameState === 'sailing' || gameState === 'combat';
   const combat = hud.combat;
+  const p1 = combat?.phase1;
   const monsterActive =
     combat !== undefined &&
     (combat.monsterPhase === 'spawning' || combat.monsterPhase === 'active');
   const monsterVisible = combat !== undefined && combat.monsterPhase !== 'inactive';
   const showCombatStats =
     combat !== undefined &&
-    (monsterVisible || combat.boatHp < combat.boatMaxHp || combat.reloadRemainingSec > 0 || combat.killsCount > 0);
+    (monsterVisible ||
+      combat.boatHp < combat.boatMaxHp ||
+      combat.reloadRemainingSec > 0 ||
+      combat.killsCount > 0 ||
+      (p1 !== undefined && (p1.resolve > 0 || p1.portReloadRemaining > 0 || p1.starboardReloadRemaining > 0)));
 
   // Subtle fade after 4 s of calm sailing (never during combat, pause, or settings)
   const [calmFaded, setCalmFaded] = useState(false);
@@ -153,14 +167,16 @@ export function MaritimeHud(props: MaritimeHudProps) {
     }
   }, [pointerSeen]);
 
-  // Track active pointer-held touch controls (with Boost)
+  // Track active pointer-held touch controls (with Boost & Brace)
   const [touchState, setTouchState] = useState({
     fwd: false,
     rev: false,
     left: false,
     right: false,
     boost: false,
+    brace: false,
   });
+  const [touchRepairHeld, setTouchRepairHeld] = useState(false);
   const touchRef = useRef(touchState);
 
   const emitTouch = useCallback(
@@ -169,18 +185,20 @@ export function MaritimeHud(props: MaritimeHudProps) {
       setTouchState(next);
       const thr = (next.fwd ? 1 : 0) - (next.rev ? 1 : 0);
       const str = (next.right ? 1 : 0) - (next.left ? 1 : 0);
-      props.onTouchControl(thr, str, next.boost);
+      props.onTouchControl(thr, str, next.boost, next.brace);
     },
     [props],
   );
 
   useEffect(() => {
     if (!isPlayable) {
-      const zero = { fwd: false, rev: false, left: false, right: false, boost: false };
+      const zero = { fwd: false, rev: false, left: false, right: false, boost: false, brace: false };
       touchRef.current = zero;
       setTouchState(zero);
+      setTouchRepairHeld(false);
+      props.onSetTouchRepair(false);
     }
-  }, [isPlayable]);
+  }, [isPlayable, props.onSetTouchRepair]);
 
   const bindHold = (key: keyof typeof touchState) => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -260,13 +278,45 @@ export function MaritimeHud(props: MaritimeHudProps) {
   const headingDisplay = String(Math.round(hud.headingDeg) % 360).padStart(3, '0');
   const distDisplay = hud.distanceNm.toFixed(1);
   const hpPct = combat ? Math.max(0, Math.min(100, (combat.boatHp / combat.boatMaxHp) * 100)) : 100;
-  const reloadPct = combat
+  const reloadRatio = combat
     ? combat.ammo > 0
+      ? 1
+      : Math.max(0, Math.min(1, (combat.reloadDurationSec - combat.reloadRemainingSec) / Math.max(0.01, combat.reloadDurationSec)))
+    : 1;
+  const reloadPct = reloadRatio * 100;
+  const bowInGoldWindow =
+    p1 !== undefined &&
+    combat !== undefined &&
+    combat.ammo <= 0 &&
+    !p1.bowPerfectAttempted &&
+    reloadRatio >= p1.bowPerfectStart &&
+    reloadRatio <= p1.bowPerfectEnd;
+  const bowChargePct = p1 ? Math.round(p1.bowChargeRatio * 100) : 0;
+  const portPct = p1
+    ? p1.portReloadRemaining <= 0
       ? 100
-      : Math.max(0, Math.min(100, ((combat.reloadDurationSec - combat.reloadRemainingSec) / combat.reloadDurationSec) * 100))
+      : Math.max(0, Math.min(100, (1 - p1.portReloadRemaining / Math.max(0.01, p1.portReloadDuration)) * 100))
     : 100;
+  const stbdPct = p1
+    ? p1.starboardReloadRemaining <= 0
+      ? 100
+      : Math.max(0, Math.min(100, (1 - p1.starboardReloadRemaining / Math.max(0.01, p1.starboardReloadDuration)) * 100))
+    : 100;
+  const resolveVal = p1?.resolve ?? 0;
+  const resolveMax = p1?.resolveMax ?? 100;
+  const resolveRatio = Math.max(0, Math.min(1, resolveVal / Math.max(1, resolveMax)));
+  const bossHpPct = combat ? Math.max(0, Math.min(100, (combat.monsterHp / Math.max(1, combat.monsterMaxHp)) * 100)) : 0;
   const ringCircumference = 2 * Math.PI * 20;
   const ringOffset = ringCircumference * (1 - reloadPct / 100);
+  const goldStart = p1?.bowPerfectStart ?? 0.62;
+  const goldEnd = p1?.bowPerfectEnd ?? 0.84;
+  const goldArcLen = ringCircumference * (goldEnd - goldStart);
+  const goldArcOffset = -ringCircumference * goldStart;
+  const reducedMotion = shakeScale <= 0.01;
+  const bellCardOpacity =
+    p1 && p1.bellOverlayTimer > 0
+      ? Math.min(1, p1.bellOverlayTimer / 0.25, (1.45 - p1.bellOverlayTimer + 0.14) / 0.14)
+      : 0;
 
   const calloutToneClass =
     combat?.calloutTone === 'danger'
@@ -280,66 +330,67 @@ export function MaritimeHud(props: MaritimeHudProps) {
   const bossBarContent = monsterVisible && combat && (
     <div
       data-testid="boss-bar"
-      className="flex flex-col items-center bg-[rgba(7,22,38,0.84)] border border-sky-400/35 rounded-md px-3 sm:px-4 py-1.5 sm:py-2 shadow-[0_8px_24px_rgba(0,0,0,0.42)] w-full max-w-[260px]"
+      className="flex flex-col items-center bg-[rgba(7,22,38,0.86)] border border-sky-400/35 rounded-md px-3 sm:px-4 py-1.5 sm:py-2 shadow-[0_8px_24px_rgba(0,0,0,0.42)] w-full max-w-[290px]"
     >
       <div className="w-full flex items-center justify-between gap-2 text-[10px] uppercase tracking-[0.14em] font-semibold">
         <span className="inline-flex items-center gap-1.5 text-sky-200 truncate">
           <Skull className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
-          Ice Creature
+          The Hoarfather
         </span>
-        <span className="font-mono text-white/80 tabular-nums shrink-0">
+        <span className="font-mono text-white/85 tabular-nums shrink-0">
           {combat.monsterPhase === 'dead'
-            ? 'SLAIN'
+            ? 'DEFEATED'
             : combat.monsterPhase === 'despawning'
               ? 'LEAVING'
-              : `${combat.monsterDistanceMeters}m`}
+              : `${combat.monsterHp}/${combat.monsterMaxHp}`}
         </span>
       </div>
 
       <div
-        className="w-full flex items-center gap-1.5 mt-1.5"
+        className="w-full h-2.5 mt-1.5 rounded-sm bg-white/10 border border-white/15 overflow-hidden relative"
         aria-label={`Monster health ${combat.monsterHp} of ${combat.monsterMaxHp}`}
       >
-        {Array.from({ length: combat.monsterMaxHp }).map((_, idx) => (
-          <div
-            key={idx}
-            className={`flex-1 h-2 rounded-sm border transition-all duration-200 ${
-              idx < combat.monsterHp
-                ? combat.isWindingUp
-                  ? 'bg-orange-400 border-orange-200 shadow-[0_0_8px_rgba(251,146,60,0.8)]'
-                  : 'bg-rose-500 border-rose-300/60'
-                : 'bg-white/10 border-white/10'
-            }`}
-          />
-        ))}
+        <div
+          className={`h-full transition-all duration-150 ${
+            combat.isWindingUp
+              ? 'bg-gradient-to-r from-amber-500 via-orange-400 to-yellow-300 shadow-[0_0_12px_rgba(251,146,60,0.85)]'
+              : 'bg-gradient-to-r from-rose-600 via-rose-500 to-sky-400'
+          }`}
+          style={{ width: `${bossHpPct}%` }}
+        />
       </div>
 
-      <div className="mt-1 text-[10px] font-medium tracking-wide text-center truncate w-full">
-        {combat.monsterPhase === 'active' && combat.isWindingUp && (
-          <span className="text-sky-300 font-semibold animate-pulse">
-            Charging Meteor · {combat.attackPatternLabel}
-          </span>
-        )}
-        {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount > 0 && (
-          <span className="text-amber-300 font-semibold">
-            Meteor Incoming · {combat.nearestFishEtaSec?.toFixed(1)}s
-          </span>
-        )}
-        {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount === 0 && (
-          <span className="text-white/70 font-mono tabular-nums">
-            Next meteor in {combat.throwCooldownSec.toFixed(1)}s
-          </span>
-        )}
-        {combat.monsterPhase === 'spawning' && (
-          <span className="text-teal-300">Surfacing...</span>
-        )}
+      <div className="mt-1 flex items-center justify-between w-full text-[10px] font-medium tracking-wide">
+        <span className="truncate">
+          {combat.monsterPhase === 'active' && combat.isWindingUp && (
+            <span className={`text-amber-300 font-semibold ${reducedMotion ? '' : 'animate-pulse'}`}>
+              Shoot Mouth! · {combat.attackPatternLabel}
+            </span>
+          )}
+          {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount > 0 && (
+            <span className="text-sky-300 font-semibold">
+              Meteor · {combat.nearestFishEtaSec?.toFixed(1)}s
+            </span>
+          )}
+          {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount === 0 && (
+            <span className="text-white/70 font-mono tabular-nums">
+              Next {combat.throwCooldownSec.toFixed(1)}s
+            </span>
+          )}
+          {combat.monsterPhase === 'spawning' && (
+            <span className="text-teal-300">Surfacing...</span>
+          )}
+        </span>
+        <span className="font-mono text-white/60 tabular-nums shrink-0 ml-2">
+          {combat.monsterDistanceMeters}m
+        </span>
       </div>
     </div>
   );
 
   return (
     <div className="fixed inset-0 pointer-events-none z-10 flex flex-col justify-between overflow-hidden">
-      {/* Subtle hit vignette / dodge-heal edge glow */}
+      {/* Subtle hit vignette / repair glow / brace shield / lens water droplets */}
       {combat && combat.hitVignetteAlpha > 0.01 && (
         <div
           className="fixed inset-0 pointer-events-none"
@@ -350,17 +401,113 @@ export function MaritimeHud(props: MaritimeHudProps) {
           aria-hidden="true"
         />
       )}
+      {p1 && p1.bracing && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            boxShadow: 'inset 0 0 70px 10px rgba(244, 212, 152, 0.24)',
+          }}
+          aria-hidden="true"
+        />
+      )}
       {combat && combat.regenActive && (
         <div
-          className="fixed inset-0 pointer-events-none animate-pulse"
+          className={`fixed inset-0 pointer-events-none ${reducedMotion ? '' : 'animate-pulse'}`}
           style={{
             boxShadow: 'inset 0 0 70px 10px rgba(16, 185, 129, 0.28)',
           }}
           aria-hidden="true"
         />
       )}
+      {p1 && p1.lensBeadsAlpha > 0.02 && (
+        <div
+          className="fixed inset-0 pointer-events-none z-10 overflow-hidden"
+          style={{ opacity: p1.lensBeadsAlpha * 0.65 }}
+          aria-hidden="true"
+        >
+          {[
+            'top-[12%] left-[8%] w-3 h-4',
+            'top-[22%] left-[15%] w-2 h-2.5',
+            'top-[18%] right-[11%] w-3.5 h-5',
+            'top-[34%] right-[7%] w-2 h-3',
+            'bottom-[28%] left-[10%] w-2.5 h-3.5',
+            'bottom-[20%] right-[14%] w-3 h-4',
+            'top-[9%] left-[44%] w-2 h-2',
+            'bottom-[16%] left-[38%] w-1.5 h-2.5',
+          ].map((cls, i) => (
+            <span
+              key={i}
+              className={`absolute rounded-full bg-white/25 border border-white/40 shadow-[inset_0_1px_2px_rgba(255,255,255,0.75)] ${cls}`}
+            />
+          ))}
+        </div>
+      )}
 
-      {/* Floating mouse aim crosshair reticle during active monster fight */}
+      {/* Full-Resolve Frost Bell Overlay — SHATTERTIDE (ink vignette, radial speedlines, brush card) */}
+      {p1 && p1.bellOverlayTimer > 0 && (
+        <div
+          data-testid="resolve-bell-overlay"
+          className="fixed inset-0 pointer-events-none z-30 flex items-center justify-center overflow-hidden"
+          style={{ opacity: bellCardOpacity }}
+          aria-live="assertive"
+        >
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at center, rgba(14,165,233,0.0) 32%, rgba(4,12,24,0.82) 100%)',
+            }}
+          />
+          {!reducedMotion && (
+            <svg viewBox="0 0 800 450" className="absolute inset-0 w-full h-full opacity-55" preserveAspectRatio="xMidYMid slice">
+              {Array.from({ length: 24 }).map((_, idx) => {
+                const ang = (idx / 24) * Math.PI * 2;
+                const x1 = 400 + Math.cos(ang) * 145;
+                const y1 = 225 + Math.sin(ang) * 90;
+                const x2 = 400 + Math.cos(ang) * 520;
+                const y2 = 225 + Math.sin(ang) * 380;
+                return (
+                  <line
+                    key={idx}
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke={idx % 2 === 0 ? '#e0f2fe' : '#f4d498'}
+                    strokeWidth={idx % 3 === 0 ? 3.5 : 1.5}
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+            </svg>
+          )}
+          <div
+            className="relative px-7 py-4 bg-[rgba(5,16,30,0.92)] border-2 border-[#f4d498]/85 shadow-[0_18px_60px_rgba(0,0,0,0.75)] flex items-center gap-4"
+            style={{ transform: 'skewX(-6deg) rotate(-1.5deg)' }}
+          >
+            <svg viewBox="0 0 56 56" className="w-12 h-12 shrink-0 text-sky-300">
+              <path
+                d="M28 8 C20 8 15 16 14 28 L10 38 L46 38 L42 28 C41 16 36 8 28 8 Z"
+                fill="rgba(56,189,248,0.28)"
+                stroke="#f4d498"
+                strokeWidth="2.5"
+              />
+              <circle cx="28" cy="43" r="4" fill="#f4d498" />
+              <path d="M28 2 L28 8" stroke="#f4d498" strokeWidth="2.5" />
+            </svg>
+            <div className="flex flex-col">
+              <span className="text-[10px] tracking-[0.26em] uppercase font-semibold text-sky-300">
+                {p1.bellOverlaySub}
+              </span>
+              <span className="font-display text-4xl sm:text-5xl font-bold tracking-[0.1em] text-[#fbf7ef] leading-none drop-shadow-[0_3px_0_rgba(14,165,233,0.65)]">
+                {p1.bellOverlayTitle}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating mouse aim crosshair reticle with gold perfect-reload zone */}
       {isPlayable && monsterActive && !combat?.boatSunk && pointerSeen && (
         <div
           ref={crosshairRef}
@@ -370,15 +517,38 @@ export function MaritimeHud(props: MaritimeHudProps) {
         >
           <svg viewBox="0 0 56 56" className="w-14 h-14 drop-shadow-[0_0_4px_rgba(0,0,0,0.8)]">
             <circle cx="28" cy="28" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="2.5" />
+            {combat.ammo <= 0 && !p1?.bowPerfectAttempted && (
+              <circle
+                cx="28"
+                cy="28"
+                r="20"
+                fill="none"
+                stroke="#f4d498"
+                strokeWidth="4"
+                strokeDasharray={`${goldArcLen} ${ringCircumference}`}
+                strokeDashoffset={goldArcOffset}
+                transform="rotate(-90 28 28)"
+              />
+            )}
             <circle
               cx="28"
               cy="28"
               r="20"
               fill="none"
-              stroke={combat.ammo > 0 ? (aimLocked ? '#fde047' : '#34d399') : '#f97316'}
+              stroke={
+                bowChargePct > 0
+                  ? '#fde047'
+                  : combat.ammo > 0
+                    ? aimLocked
+                      ? '#fde047'
+                      : '#34d399'
+                    : bowInGoldWindow
+                      ? '#fde047'
+                      : '#f97316'
+              }
               strokeWidth="2.5"
               strokeDasharray={ringCircumference}
-              strokeDashoffset={ringOffset}
+              strokeDashoffset={bowChargePct > 0 ? ringCircumference * (1 - bowChargePct / 100) : ringOffset}
               transform="rotate(-90 28 28)"
             />
             <line x1="28" y1="3" x2="28" y2="12" stroke={aimLocked ? '#fde047' : '#ffffff'} strokeWidth="2" />
@@ -388,19 +558,27 @@ export function MaritimeHud(props: MaritimeHudProps) {
             <circle cx="28" cy="28" r={aimLocked ? 3.5 : 2} fill={aimLocked ? '#fde047' : '#ffffff'} />
           </svg>
           <span
-            className={`mt-0.5 text-[9px] font-mono font-bold tracking-wider px-1.5 py-0.5 rounded bg-[rgba(4,16,30,0.78)] ${
-              combat.ammo > 0
-                ? aimLocked
+            className={`mt-0.5 text-[9px] font-mono font-bold tracking-wider px-1.5 py-0.5 rounded bg-[rgba(4,16,30,0.82)] whitespace-nowrap ${
+              bowChargePct > 0
+                ? 'text-yellow-300'
+                : bowInGoldWindow
                   ? 'text-[#fde047]'
-                  : 'text-emerald-300'
-                : 'text-amber-300'
+                  : combat.ammo > 0
+                    ? aimLocked
+                      ? 'text-[#fde047]'
+                      : 'text-emerald-300'
+                    : 'text-amber-300'
             }`}
           >
-            {combat.ammo > 0
-              ? aimLocked
-                ? 'LOCKED · FIRE'
-                : 'READY'
-              : `${Math.ceil(combat.reloadRemainingSec)}s`}
+            {bowChargePct > 0
+              ? `CHARGE ${bowChargePct}%`
+              : bowInGoldWindow
+                ? 'GOLD! PRESS F'
+                : combat.ammo > 0
+                  ? aimLocked
+                    ? 'LOCKED · FIRE'
+                    : 'READY'
+                  : `${combat.reloadRemainingSec.toFixed(1)}s`}
           </span>
         </div>
       )}
@@ -480,68 +658,37 @@ export function MaritimeHud(props: MaritimeHudProps) {
               </div>
             </div>
 
-            {/* Compact Hull HP & Cannon reload panel */}
+            {/* Compact Hull HP & Resolve strip on < lg screens (desktop uses bottom-left diegetic panel) */}
             {showCombatStats && combat && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-[rgba(7,22,38,0.82)] border border-white/15 rounded-md px-2.5 sm:px-3 py-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.34)] w-fit max-w-full">
-                <div className="flex flex-col w-[104px] sm:w-[122px]">
-                  <div className="flex items-center justify-between text-[10px] font-semibold tracking-[0.1em] uppercase mb-1">
+              <div className="flex lg:hidden flex-wrap items-center gap-x-2.5 gap-y-1 bg-[rgba(7,22,38,0.84)] border border-white/15 rounded-md px-2.5 py-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.34)] w-fit max-w-full">
+                <div className="flex flex-col w-[92px]">
+                  <div className="flex items-center justify-between text-[9px] font-semibold tracking-[0.08em] uppercase mb-0.5">
                     <span className="inline-flex items-center gap-1 text-white/85">
-                      <Heart
-                        className={`w-3 h-3 ${combat.regenActive ? 'text-emerald-400 animate-pulse' : 'text-rose-400'}`}
-                        aria-hidden="true"
-                      />
+                      <Heart className="w-2.5 h-2.5 text-rose-400" aria-hidden="true" />
                       HP
                     </span>
-                    <span className={`font-mono tabular-nums ${combat.regenActive ? 'text-emerald-300' : 'text-white'}`}>
-                      {combat.boatHp}/{combat.boatMaxHp}
-                      {combat.regenActive ? '+' : ''}
-                    </span>
+                    <span className="font-mono tabular-nums text-white">{combat.boatHp}/{combat.boatMaxHp}</span>
                   </div>
                   <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
                     <div
-                      className={`h-full transition-all duration-150 ${
-                        hpPct > 55
-                          ? combat.regenActive
-                            ? 'bg-emerald-400'
-                            : 'bg-sky-400'
-                          : hpPct > 25
-                            ? 'bg-amber-400'
-                            : 'bg-rose-500'
-                      }`}
+                      className={`h-full transition-all duration-150 ${hpPct > 55 ? 'bg-sky-400' : hpPct > 25 ? 'bg-amber-400' : 'bg-rose-500'}`}
                       style={{ width: `${hpPct}%` }}
                     />
                   </div>
                 </div>
-
-                <div className="flex flex-col w-[104px] sm:w-[122px]">
-                  <div className="flex items-center justify-between text-[10px] font-semibold tracking-[0.1em] uppercase mb-1">
-                    <span className="inline-flex items-center gap-1 text-white/85">
-                      <Crosshair className="w-3 h-3 text-[#f4d498]" aria-hidden="true" />
-                      Cannon
-                    </span>
-                    <span className={`font-mono tabular-nums ${combat.ammo > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
-                      {combat.ammo > 0 ? 'READY' : `${combat.reloadRemainingSec.toFixed(1)}s`}
+                <div className="flex flex-col w-[82px]">
+                  <div className="flex items-center justify-between text-[9px] font-semibold tracking-[0.08em] uppercase mb-0.5">
+                    <span className="text-sky-300">Res</span>
+                    <span className={`font-mono tabular-nums ${resolveVal >= 100 ? 'text-[#fde047]' : 'text-sky-200'}`}>
+                      {resolveVal}
                     </span>
                   </div>
                   <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
                     <div
-                      className={`h-full transition-all duration-100 ${
-                        combat.ammo > 0 ? 'bg-emerald-400' : 'bg-amber-400'
-                      }`}
-                      style={{ width: `${reloadPct}%` }}
+                      className={`h-full transition-all duration-150 ${resolveVal >= 100 ? 'bg-[#fde047]' : 'bg-sky-400'}`}
+                      style={{ width: `${resolveRatio * 100}%` }}
                     />
                   </div>
-                </div>
-
-                <div className="hidden sm:flex items-center gap-2.5 text-[10px] uppercase tracking-[0.1em] text-white/75">
-                  <span>
-                    Dodged <strong className="font-mono text-emerald-300">{combat.dodgedCount}</strong>
-                  </span>
-                  {combat.killsCount > 0 && (
-                    <span>
-                      Slain <strong className="font-mono text-[#f4d498]">{combat.killsCount}</strong>
-                    </span>
-                  )}
                 </div>
               </div>
             )}
@@ -554,8 +701,8 @@ export function MaritimeHud(props: MaritimeHudProps) {
             </div>
           )}
 
-          {/* Right: minimal utility buttons — ALWAYS inside viewport! */}
-          <div className="order-2 xl:order-3 pointer-events-auto flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+          {/* Right: minimal utility buttons — ALWAYS inside viewport top-right! */}
+          <div className="order-2 xl:order-3 xl:col-start-3 pointer-events-auto flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               tabIndex={-1}
@@ -699,6 +846,24 @@ export function MaritimeHud(props: MaritimeHudProps) {
             </div>
 
             <div>
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-white/60 mb-1.5">
+                <label htmlFor="shake-slider">Screen Shake</label>
+                <span className="font-mono text-[#f4d498] tabular-nums">{Math.round(shakeScale * 100)}%</span>
+              </div>
+              <input
+                id="shake-slider"
+                data-testid="shake-slider"
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.05}
+                value={shakeScale}
+                onChange={(e) => props.onShakeScaleChange(parseFloat(e.target.value))}
+                className="w-full accent-[#f4d498] cursor-pointer"
+              />
+            </div>
+
+            <div>
               <div className="text-[10px] uppercase tracking-[0.14em] text-white/60 mb-1.5">Sky Time</div>
               <div className="grid grid-cols-4 gap-1">
                 {TIME_OPTIONS.map((id) => (
@@ -736,12 +901,313 @@ export function MaritimeHud(props: MaritimeHudProps) {
         </div>
       )}
 
+      {/* Bottom-left diegetic Ship Hull + Broadside (Q/E) + Bow Chaser (F) + Repair (T) panel (desktop lg+) */}
+      {isPlayable && showCombatStats && combat && p1 && (
+        <div
+          data-testid="weapons-panel"
+          className="hidden lg:flex fixed left-4 bottom-3 z-20 flex-col gap-2 bg-[rgba(7,22,38,0.86)] border border-[#f4d498]/30 rounded-md px-3.5 py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.45)] w-[256px]"
+        >
+          {/* Hull HP + Ship silhouette + Port/Starboard 3-pip volleys */}
+          <div className="flex items-center gap-2.5">
+            {/* Port Broadside (Q) */}
+            <div className="flex flex-col items-center gap-1 w-[58px]">
+              <span className="text-[9px] font-mono font-bold text-white/80">Q PORT</span>
+              <div className="flex gap-0.5">
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={i}
+                    className={`w-2.5 h-2.5 rounded-full border ${
+                      p1.portReloadRemaining <= 0
+                        ? 'bg-[#f4d498] border-amber-200 shadow-[0_0_6px_rgba(244,212,152,0.75)]'
+                        : 'bg-white/15 border-white/25'
+                    }`}
+                  />
+                ))}
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden relative">
+                <div
+                  className="absolute inset-y-0 bg-[#f4d498]/45"
+                  style={{ left: `${goldStart * 100}%`, width: `${(goldEnd - goldStart) * 100}%` }}
+                />
+                <div
+                  className={`h-full relative ${p1.portReloadRemaining <= 0 ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                  style={{ width: `${portPct}%` }}
+                />
+              </div>
+              <span className="text-[9px] font-mono tabular-nums text-white/70">
+                {p1.portReloadRemaining <= 0 ? 'READY' : `${p1.portReloadRemaining.toFixed(1)}s`}
+              </span>
+            </div>
+
+            {/* Center top-down hull silhouette with crack HP bar */}
+            <div className="flex-1 flex flex-col items-center gap-1">
+              <svg viewBox="0 0 40 52" className="w-8 h-10" aria-hidden="true">
+                <path
+                  d="M20 3 C29 14 32 28 29 46 L11 46 C8 28 11 14 20 3 Z"
+                  fill={hpPct > 55 ? 'rgba(56,189,248,0.22)' : hpPct > 25 ? 'rgba(251,191,36,0.28)' : 'rgba(244,63,94,0.34)'}
+                  stroke={p1.bracing ? '#fde047' : '#f4d498'}
+                  strokeWidth={p1.bracing ? 2.6 : 1.6}
+                />
+                {hpPct < 70 && <path d="M16 24 L21 29 L18 35" stroke="#fca5a5" strokeWidth="1.5" fill="none" />}
+                {hpPct < 40 && <path d="M25 18 L20 25 L26 32" stroke="#f87171" strokeWidth="1.8" fill="none" />}
+              </svg>
+              <span className={`text-[10px] font-mono font-bold tabular-nums leading-none ${hpPct > 25 ? 'text-white' : 'text-rose-300'}`}>
+                {combat.boatHp}/{combat.boatMaxHp}
+              </span>
+            </div>
+
+            {/* Starboard Broadside (E) */}
+            <div className="flex flex-col items-center gap-1 w-[58px]">
+              <span className="text-[9px] font-mono font-bold text-white/80">E STBD</span>
+              <div className="flex gap-0.5">
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={i}
+                    className={`w-2.5 h-2.5 rounded-full border ${
+                      p1.starboardReloadRemaining <= 0
+                        ? 'bg-[#f4d498] border-amber-200 shadow-[0_0_6px_rgba(244,212,152,0.75)]'
+                        : 'bg-white/15 border-white/25'
+                    }`}
+                  />
+                ))}
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden relative">
+                <div
+                  className="absolute inset-y-0 bg-[#f4d498]/45"
+                  style={{ left: `${goldStart * 100}%`, width: `${(goldEnd - goldStart) * 100}%` }}
+                />
+                <div
+                  className={`h-full relative ${p1.starboardReloadRemaining <= 0 ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                  style={{ width: `${stbdPct}%` }}
+                />
+              </div>
+              <span className="text-[9px] font-mono tabular-nums text-white/70">
+                {p1.starboardReloadRemaining <= 0 ? 'READY' : `${p1.starboardReloadRemaining.toFixed(1)}s`}
+              </span>
+            </div>
+          </div>
+
+          {/* Bow Chaser (F / LMB) with gold perfect-reload zone + charge bar */}
+          <div className="flex flex-col gap-0.5 border-t border-white/10 pt-1.5">
+            <div className="flex items-center justify-between text-[9px] font-semibold uppercase tracking-[0.1em]">
+              <span className="inline-flex items-center gap-1 text-white/85">
+                <Crosshair className="w-3 h-3 text-[#f4d498]" aria-hidden="true" />
+                Bow Chaser (F)
+              </span>
+              <span className={`font-mono tabular-nums ${bowChargePct > 0 || bowInGoldWindow ? 'text-[#fde047]' : combat.ammo > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                {bowChargePct > 0
+                  ? `CHG ${bowChargePct}%`
+                  : bowInGoldWindow
+                    ? 'GOLD!'
+                    : combat.ammo > 0
+                      ? 'READY'
+                      : `${combat.reloadRemainingSec.toFixed(1)}s`}
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden relative">
+              {combat.ammo <= 0 && !p1.bowPerfectAttempted && (
+                <div
+                  className="absolute inset-y-0 bg-[#fde047]/60"
+                  style={{ left: `${goldStart * 100}%`, width: `${(goldEnd - goldStart) * 100}%` }}
+                />
+              )}
+              <div
+                className={`h-full relative transition-all duration-75 ${
+                  bowChargePct > 0
+                    ? 'bg-gradient-to-r from-amber-400 to-yellow-200'
+                    : combat.ammo > 0
+                      ? 'bg-emerald-400'
+                      : bowInGoldWindow
+                        ? 'bg-[#fde047]'
+                        : 'bg-amber-500'
+                }`}
+                style={{ width: `${bowChargePct > 0 ? bowChargePct : reloadPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Repair (T) & Brace (Ctrl) badges */}
+          <div className="flex items-center justify-between text-[10px] font-mono gap-2">
+            <span
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                p1.repairHolding
+                  ? 'bg-emerald-500/30 border-emerald-300 text-emerald-200'
+                  : p1.repairCooldownRemaining > 0
+                    ? 'bg-white/5 border-white/10 text-white/50'
+                    : 'bg-white/10 border-white/20 text-emerald-300'
+              }`}
+            >
+              <Wrench className="w-2.5 h-2.5" aria-hidden="true" />
+              {p1.repairHolding
+                ? `T ${Math.round(p1.repairHoldProgress * 100)}%`
+                : p1.repairCooldownRemaining > 0
+                  ? `T ${Math.ceil(p1.repairCooldownRemaining)}s`
+                  : 'T FIX'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                p1.bracing
+                  ? 'bg-amber-400/30 border-amber-300 text-[#fde047]'
+                  : 'bg-white/5 border-white/15 text-white/70'
+              }`}
+            >
+              <Shield className="w-2.5 h-2.5" aria-hidden="true" />
+              {p1.bracing ? 'BRACING' : 'CTRL'}
+            </span>
+            <span className="text-white/65 ml-auto">
+              Ddg <strong className="text-emerald-300">{combat.dodgedCount}</strong>
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-center Brass Arc: Speed · Drift Boost · Resolve (desktop lg+) */}
+      {isPlayable && p1 && (
+        <div
+          data-testid="brass-arc"
+          className="hidden lg:flex fixed left-1/2 -translate-x-1/2 bottom-2 z-20 flex-col items-center pointer-events-none"
+        >
+          <svg viewBox="0 0 220 76" className="w-[220px] h-[76px] drop-shadow-[0_6px_16px_rgba(0,0,0,0.55)]">
+            {/* Brass frame backing */}
+            <path
+              d="M 18 68 A 96 60 0 0 1 202 68"
+              fill="rgba(7,22,38,0.72)"
+              stroke="rgba(244,212,152,0.42)"
+              strokeWidth="1.8"
+            />
+            {/* Resolve track */}
+            <path
+              d="M 28 64 A 86 52 0 0 1 192 64"
+              fill="none"
+              stroke="rgba(255,255,255,0.14)"
+              strokeWidth="7"
+              strokeLinecap="round"
+            />
+            {/* Resolve fill arc */}
+            <path
+              d="M 28 64 A 86 52 0 0 1 192 64"
+              fill="none"
+              stroke={resolveVal >= 100 ? '#fde047' : resolveVal >= 25 ? '#38bdf8' : '#7dd3fc'}
+              strokeWidth="7"
+              strokeLinecap="round"
+              pathLength={100}
+              strokeDasharray={`${Math.round(resolveRatio * 100)} 100`}
+            />
+            {/* Drift charge / boost inner arc */}
+            {(p1.driftCharge > 0.02 || p1.driftBoostActive) && (
+              <path
+                d="M 48 64 A 66 38 0 0 1 172 64"
+                fill="none"
+                stroke={p1.driftBoostActive ? '#34d399' : '#f59e0b'}
+                strokeWidth="4"
+                strokeLinecap="round"
+                pathLength={100}
+                strokeDasharray={`${Math.round((p1.driftBoostActive ? 1 : p1.driftCharge) * 100)} 100`}
+              />
+            )}
+            {/* Speed numeric */}
+            <text
+              x="110"
+              y="48"
+              textAnchor="middle"
+              fill="#fbf7ef"
+              style={{ fontFamily: 'ui-monospace, monospace', fontSize: '20px', fontWeight: 700 }}
+            >
+              {speedDisplay}
+              <tspan fontSize="10" fill="rgba(255,255,255,0.72)"> KT</tspan>
+            </text>
+            <text
+              x="110"
+              y="63"
+              textAnchor="middle"
+              fill={resolveVal >= 100 ? '#fde047' : '#bae6fd'}
+              style={{ fontFamily: 'ui-monospace, monospace', fontSize: '9px', fontWeight: 700, letterSpacing: '0.12em' }}
+            >
+              {resolveVal >= 100 ? 'SPACE · SHATTERTIDE' : `RESOLVE ${resolveVal}/${resolveMax}`}
+            </text>
+          </svg>
+        </div>
+      )}
+
       {/* Bottom safe area: compact touch controls (coarse pointer or < 1024px) + combat hint */}
-      <div className="flex flex-col items-center gap-2 pb-[max(12px,env(safe-area-inset-bottom))] px-[max(8px,env(safe-area-inset-left))]">
+      <div className="flex flex-col items-center gap-1.5 pb-[max(12px,env(safe-area-inset-bottom))] px-[max(8px,env(safe-area-inset-left))]">
         {isPlayable && monsterActive && (
-          <p className="hidden lg:block text-[11px] text-white/90 tracking-wide hud-text-shadow px-2.5 py-0.5 rounded bg-[rgba(4,16,30,0.38)]">
-            Aim &amp; Click / F Fire (30s reload) · A/D Turn to Dodge Meteor · Right-Drag Look
+          <p className="hidden lg:block fixed bottom-[76px] left-1/2 -translate-x-1/2 text-[10px] text-white/90 tracking-wide hud-text-shadow px-2.5 py-0.5 rounded bg-[rgba(4,16,30,0.44)] whitespace-nowrap">
+            F/Click Bow (Hold Charge · Gold Reload) · Q/E Broadsides · Shift+Turn Drift · Ctrl Brace · Hold T Fix · Space Bell
           </p>
+        )}
+
+        {/* Secondary mobile combat row (only when boss is active) */}
+        {isPlayable && monsterActive && (
+          <div className={`pointer-events-auto w-full justify-center items-center gap-1.5 ${isTouchDevice ? 'flex' : 'flex lg:hidden'}`}>
+            <button
+              type="button"
+              aria-label="Fire port broadside"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                props.onFirePort();
+              }}
+              className={`min-w-[54px] px-2 h-11 rounded-md border text-[10px] font-bold tracking-wide shrink-0 ${
+                p1 && p1.portReloadRemaining <= 0
+                  ? 'bg-[#f4d498] text-[#0a2239] border-amber-200'
+                  : 'bg-[rgba(7,22,38,0.82)] text-white/75 border-white/20'
+              }`}
+            >
+              {p1 && p1.portReloadRemaining > 0 ? `Q ${p1.portReloadRemaining.toFixed(0)}s` : 'Q PORT'}
+            </button>
+            <button
+              type="button"
+              aria-label="Fire starboard broadside"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                props.onFireStarboard();
+              }}
+              className={`min-w-[54px] px-2 h-11 rounded-md border text-[10px] font-bold tracking-wide shrink-0 ${
+                p1 && p1.starboardReloadRemaining <= 0
+                  ? 'bg-[#f4d498] text-[#0a2239] border-amber-200'
+                  : 'bg-[rgba(7,22,38,0.82)] text-white/75 border-white/20'
+              }`}
+            >
+              {p1 && p1.starboardReloadRemaining > 0 ? `E ${p1.starboardReloadRemaining.toFixed(0)}s` : 'E STBD'}
+            </button>
+            <button
+              type="button"
+              aria-label="Brace hull"
+              {...bindHold('brace')}
+              className={`min-w-[54px] px-2 h-11 rounded-md border text-[10px] font-bold tracking-wide shrink-0 ${
+                touchState.brace
+                  ? 'bg-amber-400 text-[#1b1405] border-amber-200'
+                  : 'bg-[rgba(7,22,38,0.82)] text-white/90 border-white/20'
+              }`}
+            >
+              BRACE
+            </button>
+            <button
+              type="button"
+              aria-label="Hold to repair hull"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setTouchRepairHeld(true);
+                props.onSetTouchRepair(true);
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                setTouchRepairHeld(false);
+                props.onSetTouchRepair(false);
+              }}
+              onPointerCancel={() => {
+                setTouchRepairHeld(false);
+                props.onSetTouchRepair(false);
+              }}
+              className={`min-w-[50px] px-2 h-11 rounded-md border text-[10px] font-bold tracking-wide shrink-0 ${
+                touchRepairHeld || p1?.repairHolding
+                  ? 'bg-emerald-500 text-[#052018] border-emerald-300'
+                  : 'bg-[rgba(7,22,38,0.82)] text-emerald-300 border-white/20'
+              }`}
+            >
+              {p1 && p1.repairCooldownRemaining > 0 ? `${Math.ceil(p1.repairCooldownRemaining)}s` : 'FIX'}
+            </button>
+          </div>
         )}
 
         {isPlayable && (
@@ -775,14 +1241,24 @@ export function MaritimeHud(props: MaritimeHudProps) {
               </button>
               <button
                 type="button"
-                aria-label="Sound horn"
+                aria-label={resolveVal >= 25 && monsterActive ? 'Ring Frost Bell' : 'Sound horn'}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   props.onHorn();
                 }}
-                className="w-11 h-11 rounded-md border bg-[rgba(7,22,38,0.76)] text-[#f4d498] border-white/20 flex items-center justify-center shrink-0"
+                className={`w-11 h-11 rounded-md border flex items-center justify-center shrink-0 ${
+                  resolveVal >= 100 && monsterActive
+                    ? 'bg-[#fde047] text-[#0a2239] border-yellow-200 shadow-[0_0_12px_rgba(253,224,71,0.85)]'
+                    : resolveVal >= 25 && monsterActive
+                      ? 'bg-sky-400/25 text-sky-200 border-sky-300/60'
+                      : 'bg-[rgba(7,22,38,0.76)] text-[#f4d498] border-white/20'
+                }`}
               >
-                <Wind className="w-4 h-4" aria-hidden="true" />
+                {resolveVal >= 25 && monsterActive ? (
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Wind className="w-4 h-4" aria-hidden="true" />
+                )}
               </button>
             </div>
 
@@ -790,19 +1266,25 @@ export function MaritimeHud(props: MaritimeHudProps) {
               {monsterActive && (
                 <button
                   type="button"
-                  aria-label="Fire cannon"
-                  disabled={!combat || combat.ammo <= 0 || combat.boatSunk}
+                  aria-label="Fire cannon or attempt perfect reload"
+                  disabled={!combat || combat.boatSunk}
                   onPointerDown={(e) => {
                     e.preventDefault();
                     props.onFireShot();
                   }}
                   className={`min-w-[44px] px-2 h-11 rounded-md border text-[11px] font-bold tracking-wide transition-colors shrink-0 ${
-                    combat && combat.ammo > 0
-                      ? 'bg-emerald-500 text-[#052018] border-emerald-300'
-                      : 'bg-[rgba(7,22,38,0.72)] text-amber-300 border-amber-400/35'
+                    bowInGoldWindow
+                      ? 'bg-[#fde047] text-[#0a2239] border-yellow-100'
+                      : combat && combat.ammo > 0
+                        ? 'bg-emerald-500 text-[#052018] border-emerald-300'
+                        : 'bg-[rgba(7,22,38,0.72)] text-amber-300 border-amber-400/35'
                   }`}
                 >
-                  {combat && combat.ammo > 0 ? 'FIRE' : `${Math.ceil(combat?.reloadRemainingSec ?? 0)}s`}
+                  {bowInGoldWindow
+                    ? 'GOLD'
+                    : combat && combat.ammo > 0
+                      ? 'FIRE'
+                      : `${combat?.reloadRemainingSec.toFixed(1) ?? 0}s`}
                 </button>
               )}
               <button
@@ -860,7 +1342,7 @@ export function MaritimeHud(props: MaritimeHudProps) {
               Hull Breached
             </h2>
             <p className="text-xs text-rose-100/75 tracking-wider mt-1.5">
-              Turn sharply as ice meteors approach to dodge and slowly restore hull health.
+              Turn sharply or hold Ctrl to brace against meteors. Dodging builds Resolve; hold T to repair.
             </p>
             <div className="flex flex-col gap-2.5 mt-6">
               <button

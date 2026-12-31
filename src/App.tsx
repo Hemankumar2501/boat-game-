@@ -119,6 +119,7 @@ export default function App() {
   const [weatherMode, setWeatherMode] = useState<WeatherMode>(getInitialWeather);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [muted, setMuted] = useState(false);
+  const [shakeScale, setShakeScale] = useState(1.0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [perf, setPerf] = useState<PerfSnapshot>(INITIAL_PERF);
@@ -231,6 +232,30 @@ export default function App() {
     canvasHandleRef.current?.fireShot();
   }, []);
 
+  const handleBeginBowCharge = useCallback(() => {
+    canvasHandleRef.current?.beginBowCharge();
+  }, []);
+
+  const handleReleaseBowCharge = useCallback(() => {
+    canvasHandleRef.current?.releaseBowCharge();
+  }, []);
+
+  const handleFirePort = useCallback(() => {
+    canvasHandleRef.current?.firePort();
+  }, []);
+
+  const handleFireStarboard = useCallback(() => {
+    canvasHandleRef.current?.fireStarboard();
+  }, []);
+
+  const handleSetTouchRepair = useCallback((holding: boolean) => {
+    canvasHandleRef.current?.setTouchRepair(holding);
+  }, []);
+
+  const handleFillResolve = useCallback(() => {
+    canvasHandleRef.current?.fillResolve();
+  }, []);
+
   const handleRepairBoat = useCallback(() => {
     canvasHandleRef.current?.repairBoat();
     dispatchState('REPAIR_AND_RETRY');
@@ -257,8 +282,8 @@ export default function App() {
     setSettingsOpen((prev) => !prev);
   }, []);
 
-  const handleTouchControl = useCallback((throttle: number, steer: number, boost: boolean) => {
-    inputRouterRef.current?.setTouch(throttle, steer, boost);
+  const handleTouchControl = useCallback((throttle: number, steer: number, boost: boolean, brace = false) => {
+    inputRouterRef.current?.setTouch(throttle, steer, boost, brace);
   }, []);
 
   const handleCombatStateChange = useCallback(
@@ -285,6 +310,10 @@ export default function App() {
     handleCycleWeather,
     handleHorn,
     handleFireShot,
+    handleBeginBowCharge,
+    handleReleaseBowCharge,
+    handleFirePort,
+    handleFireStarboard,
     handleRestart,
     handleRepairBoat,
   });
@@ -300,6 +329,10 @@ export default function App() {
       handleCycleWeather,
       handleHorn,
       handleFireShot,
+      handleBeginBowCharge,
+      handleReleaseBowCharge,
+      handleFirePort,
+      handleFireStarboard,
       handleRestart,
       handleRepairBoat,
     };
@@ -309,6 +342,11 @@ export default function App() {
     const router = createInputRouter({
       getState: () => smRef.current.state,
       onUserInteract: () => canvasHandleRef.current?.unlockAudio(),
+      onKeyUp: (code: string) => {
+        if (code === 'KeyF') {
+          actionHandlersRef.current.handleReleaseBowCharge();
+        }
+      },
       onAction: (action: InputAction) => {
         const h = actionHandlersRef.current;
         switch (action) {
@@ -337,7 +375,13 @@ export default function App() {
             h.handleHorn();
             break;
           case 'fire':
-            h.handleFireShot();
+            h.handleBeginBowCharge();
+            break;
+          case 'fire_port':
+            h.handleFirePort();
+            break;
+          case 'fire_starboard':
+            h.handleFireStarboard();
             break;
           case 'reset':
             h.handleRestart();
@@ -370,6 +414,7 @@ export default function App() {
             weatherMode={weatherMode}
             cameraMode={cameraMode}
             muted={muted}
+            shakeScale={shakeScale}
             inputRouterRef={inputRouterRef}
             onHudUpdate={setHud}
             onAimLockChange={setAimLocked}
@@ -389,6 +434,7 @@ export default function App() {
             weatherMode={weatherMode}
             cameraMode={cameraMode}
             muted={muted}
+            shakeScale={shakeScale}
             settingsOpen={settingsOpen}
             aimLocked={aimLocked}
             onStart={handleStart}
@@ -399,7 +445,11 @@ export default function App() {
             onHorn={handleHorn}
             onToggleMonster={handleToggleMonster}
             onFireShot={handleFireShot}
+            onFirePort={handleFirePort}
+            onFireStarboard={handleFireStarboard}
+            onSetTouchRepair={handleSetTouchRepair}
             onRepairBoat={handleRepairBoat}
+            onShakeScaleChange={setShakeScale}
             onSeaStateChange={setSeaState}
             onTimeOfDayChange={setTimeOfDay}
             onWeatherModeChange={setWeatherMode}
@@ -423,6 +473,7 @@ export default function App() {
             weatherMode={weatherMode}
             cameraMode={cameraMode}
             onToggleMonster={handleToggleMonster}
+            onFillResolve={handleFillResolve}
             onSeaStateChange={setSeaState}
             onTimeOfDayChange={setTimeOfDay}
             onWeatherModeChange={setWeatherMode}

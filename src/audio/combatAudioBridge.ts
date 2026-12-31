@@ -1,5 +1,5 @@
 import type { SeaAudioEngine } from '../game/audio';
-import type { CombatEvent } from '../game/monsterCombat';
+import type { CombatEvent } from '../game/combat/combatEngine';
 
 /**
  * Shared combat-event -> procedural Web Audio dispatcher used by both WebGL and 2D fallback renderers.
@@ -36,11 +36,38 @@ export function playCombatEventsAudio(audio: SeaAudioEngine, events: readonly Co
       case 'cannon_fire':
         audio.playCannonFire();
         break;
+      case 'broadside_fire':
+        audio.playBroadside();
+        break;
+      case 'perfect_reload':
+        audio.playPerfectReload();
+        break;
+      case 'reload_jammed':
+        audio.playReloadJammed();
+        break;
       case 'reload_complete':
         audio.playReloadReady();
         break;
       case 'monster_hit':
         audio.playMonsterHit();
+        break;
+      case 'ram_hit':
+        audio.playRamImpact();
+        break;
+      case 'drift_boost':
+        audio.playDriftBoost();
+        break;
+      case 'repair_complete':
+        audio.playRepairChime();
+        break;
+      case 'resolve_bell_small':
+        audio.playBellToll(false);
+        break;
+      case 'resolve_bell_full':
+        audio.playBellToll(true);
+        break;
+      case 'resolve_bell_impact':
+        audio.playMonsterDeath();
         break;
       case 'monster_killed':
         audio.playMonsterDeath();

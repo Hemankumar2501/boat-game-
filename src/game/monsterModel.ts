@@ -1230,6 +1230,38 @@ export function createMonsterVisualSystem(_isSoftwareGl: boolean): MonsterVisual
         } else if (ev.type === 'shot_miss_splash') {
           spawnShockwave(ev.x, ev.y + 0.25, ev.z, 1.0, 14.0, 0.7, 0xe0f2fe);
           spawnSplashPlume(ev.x, ev.y, ev.z, 34, 9.2, 1.25);
+        } else if (ev.type === 'boss_phase_change') {
+          spawnShockwave(ev.x, Math.max(0.5, ev.y - 3.5), ev.z, 2.5, 42, 0.95, 0x38bdf8);
+          spawnSplashPlume(ev.x, Math.max(0.2, ev.y - 4.0), ev.z, 38, 10.5, 1.35);
+          spawnShards(ev.x, ev.y, ev.z, 16, 12.0, 1.1, 'ice');
+        } else if (ev.type === 'boss_dive_start' || ev.type === 'boss_surface') {
+          spawnShockwave(ev.x, 0.6, ev.z, 2.0, 34, 0.9, 0x7dd3fc);
+          spawnSplashPlume(ev.x, 0.4, ev.z, 44, 12.0, 1.4);
+        } else if (ev.type === 'harpoon_shatter') {
+          spawnShockwave(ev.x, ev.y, ev.z, 1.2, 24, 0.65, 0xfde047);
+          spawnShards(ev.x, ev.y, ev.z, 16, 14.0, 1.15, 'ice');
+        } else if (ev.type === 'boss_freed') {
+          // Peaceful quiet frost snowfall & golden bell ring — not every boss is killed!
+          spawnShockwave(ev.x, 0.8, ev.z, 2.0, 52, 1.45, 0xf4d498);
+          spawnBlastLight(ev.x, ev.y, ev.z, 0xe0f2fe, 95, 1.4);
+          for (let i = 0; i < 48; i++) {
+            emit(
+              ev.x + (Math.random() - 0.5) * 18,
+              ev.y + Math.random() * 14,
+              ev.z + (Math.random() - 0.5) * 18,
+              (Math.random() - 0.5) * 3.5,
+              -0.8 + Math.random() * 2.2,
+              (Math.random() - 0.5) * 3.5,
+              2.2 + Math.random() * 1.6,
+              1.1 + Math.random() * 1.0,
+              0.4,
+              0.8,
+              0.92,
+              0.96,
+              1.0,
+              1.2,
+            );
+          }
         } else if (ev.type === 'monster_killed') {
           chainedOriginX = ev.x;
           chainedOriginY = ev.y;

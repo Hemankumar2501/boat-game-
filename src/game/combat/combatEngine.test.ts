@@ -4,6 +4,7 @@ import { createInitialBoatState, stepBoatPhysics } from '../boatPhysics';
 import { SEA_PRESETS } from '../types';
 import { COMBAT_CONFIG } from './combatConfig';
 import {
+  applyProgressionToCombat,
   attemptPerfectReload,
   createInitialCombatState,
   fireBowChaser,
@@ -173,4 +174,52 @@ test('Resolve bell powers: 25 clears nearby meteors, 100 triggers freeze-frame a
   const res = stepFor(state, boat, 1.2);
   assert.ok(res.events.some((e) => e.type === 'resolve_bell_impact'));
   assert.equal(state.monsterHp, hpBefore - COMBAT_CONFIG.resolveFullDamage);
+});
+
+test('Hoarfather escalates across 3 phases, 3 harpoons free him, and Bran perk speeds reload', () => {
+  const boat = createInitialBoatState();
+  const state = createInitialCombatState();
+  applyProgressionToCombat(state, { maxHp: 125, reloadMul: 0.8, damageMul: 1.0 });
+  assert.equal(state.boatMaxHp, 125);
+  assert.ok(Math.abs(state.bow.duration - COMBAT_CONFIG.bowReloadSec * 0.8) < 0.01);
+
+  toggleMonsterSpawner(state, boat, 0);
+  state.phase = 'active';
+  state.emergeFactor = 1;
+  state.monsterHp = 118;
+  state.throwCooldown = 20;
+  // Let monster settle onto wave height before firing
+  stepFor(state, boat, 0.1);
+
+  // Hit past 115 -> Phase 2 (The Hunter)
+  let hc = getMonsterHitCenter(state);
+  fireBowChaser(state, boat, hc.x, hc.y, hc.z + 2, hc.x, hc.y, hc.z, 0);
+  const evP2 = stepFor(state, boat, 0.25).events;
+  assert.equal(state.bossStage, 2);
+  assert.ok(evP2.some((e) => e.type === 'boss_phase_change'));
+
+  // Hit past 55 -> Phase 3 (The Grief) + closing frost ring
+  state.monsterHp = 58;
+  state.bow.remaining = 0;
+  state.hitStopTimer = 0;
+  hc = getMonsterHitCenter(state);
+  fireBowChaser(state, boat, hc.x, hc.y, hc.z + 2, hc.x, hc.y, hc.z, 0);
+  stepFor(state, boat, 0.25);
+  assert.equal(state.bossStage, 3);
+  assert.equal(state.frostRingActive, true);
+
+  // 3 Phase-3 hits shatter 3 harpoons and free him (bossFreed = true)
+  let sawFreed = false;
+  for (let hit = 0; hit < 3; hit++) {
+    state.bow.remaining = 0;
+    state.hitStopTimer = 0;
+    state.monsterHp = 100;
+    hc = getMonsterHitCenter(state);
+    fireBowChaser(state, boat, hc.x, hc.y, hc.z + 2, hc.x, hc.y, hc.z, 0);
+    const evs = stepFor(state, boat, 0.25).events;
+    if (evs.some((e) => e.type === 'boss_freed')) sawFreed = true;
+  }
+  assert.equal(state.harpoonHits, 3);
+  assert.equal(state.bossFreed, true);
+  assert.equal(sawFreed, true);
 });

@@ -84,6 +84,17 @@ export interface CombatHudSnapshot {
   phase1?: import('./combat/combatEngine').Phase1CombatHud;
 }
 
+export interface WorldHudSnapshot {
+  compassMarkers: import('./world/shiverglassReach').CompassMarker[];
+  nearbyPortId: string | null;
+  nearbyPortName: string | null;
+  activeEventLabel: string | null;
+  activeEventHint: string | null;
+  activeEventDistance: number | null;
+  rewardBanner: string;
+  rewardBannerAlpha: number;
+}
+
 export interface HudSnapshot {
   speedKnots: number;
   headingDeg: number;
@@ -97,6 +108,7 @@ export interface HudSnapshot {
   visibilityMeters: number;
   isFogOrStorm: boolean;
   combat?: CombatHudSnapshot;
+  world?: WorldHudSnapshot;
 }
 
 export interface SeaPreset {

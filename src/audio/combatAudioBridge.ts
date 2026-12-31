@@ -69,6 +69,20 @@ export function playCombatEventsAudio(audio: SeaAudioEngine, events: readonly Co
       case 'resolve_bell_impact':
         audio.playMonsterDeath();
         break;
+      case 'boss_phase_change':
+      case 'boss_surface':
+        audio.playMonsterSpawn();
+        break;
+      case 'boss_dive_start':
+        audio.playMonsterDespawn();
+        break;
+      case 'harpoon_shatter':
+        audio.playPerfectReload();
+        audio.playMeteorSplash();
+        break;
+      case 'boss_freed':
+        audio.playBellToll(true);
+        break;
       case 'monster_killed':
         audio.playMonsterDeath();
         break;

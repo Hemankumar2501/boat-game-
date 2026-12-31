@@ -75,6 +75,11 @@ export type CombatEvent =
   | { type: 'resolve_bell_small'; x: number; y: number; z: number; clearedMeteors: number }
   | { type: 'resolve_bell_full'; x: number; y: number; z: number; damage: number; hpLeft: number }
   | { type: 'resolve_bell_impact'; x: number; y: number; z: number }
+  | { type: 'boss_phase_change'; stage: 2 | 3; label: string; x: number; y: number; z: number }
+  | { type: 'boss_dive_start'; x: number; y: number; z: number; targetX: number; targetZ: number }
+  | { type: 'boss_surface'; x: number; y: number; z: number }
+  | { type: 'harpoon_shatter'; hitCount: number; x: number; y: number; z: number }
+  | { type: 'boss_freed'; x: number; y: number; z: number }
   | { type: 'monster_killed'; x: number; y: number; z: number }
   | { type: 'boat_sunk'; x: number; y: number; z: number };
 
@@ -108,6 +113,13 @@ export interface Phase1CombatHud {
   bellSilenceBeat: boolean;
   lensBeadsAlpha: number;
   hitStopActive: boolean;
+  // Phase 3: three-phase Hoarfather state
+  bossStage: 1 | 2 | 3;
+  bossStageLabel: string;
+  bossDiving: boolean;
+  harpoonHits: number;
+  frostRingActive: boolean;
+  frostRingRadius: number;
 }
 
 export interface CombatState {
@@ -197,6 +209,21 @@ export interface CombatState {
 
   // Exact world-space mouth coordinates from Ice Creature GLB
   mouthWorldPos: { x: number; y: number; z: number } | null;
+
+  // Phase 3: Three-phase Hoarfather progression & crew/upgrade scaling
+  bossStage: 1 | 2 | 3;
+  bossDiveTimer: number;
+  bossDiveCooldown: number;
+  diveTargetX: number;
+  diveTargetZ: number;
+  frostRingActive: boolean;
+  frostRingCenterX: number;
+  frostRingCenterZ: number;
+  frostRingRadius: number;
+  harpoonHits: number;
+  bossFreed: boolean;
+  reloadMul: number;
+  damageMul: number;
 
   events: CombatEvent[];
 }
@@ -339,9 +366,46 @@ export function createInitialCombatState(): CombatState {
     calloutTimer: 0,
     calloutDuration: 2.0,
     mouthWorldPos: null,
+    bossStage: 1,
+    bossDiveTimer: 0,
+    bossDiveCooldown: 12.0,
+    diveTargetX: 0,
+    diveTargetZ: -48,
+    frostRingActive: false,
+    frostRingCenterX: 0,
+    frostRingCenterZ: -48,
+    frostRingRadius: 68,
+    harpoonHits: 0,
+    bossFreed: false,
+    reloadMul: 1.0,
+    damageMul: 1.0,
     events: [],
   };
 }
+
+export function applyProgressionToCombat(
+  state: CombatState,
+  opts: { maxHp: number; reloadMul: number; damageMul: number },
+): void {
+  const prevMax = state.boatMaxHp;
+  state.boatMaxHp = Math.max(100, opts.maxHp);
+  if (state.boatMaxHp > prevMax) {
+    state.boatHp = Math.min(state.boatMaxHp, state.boatHp + (state.boatMaxHp - prevMax));
+  } else {
+    state.boatHp = Math.min(state.boatMaxHp, state.boatHp);
+  }
+  state.reloadMul = Math.max(0.5, Math.min(1.0, opts.reloadMul));
+  state.damageMul = Math.max(1.0, opts.damageMul);
+  state.bow.duration = COMBAT_CONFIG.bowReloadSec * state.reloadMul;
+  state.port.duration = COMBAT_CONFIG.broadsideReloadSec * state.reloadMul;
+  state.starboard.duration = COMBAT_CONFIG.broadsideReloadSec * state.reloadMul;
+}
+
+export const BOSS_STAGE_LABELS: Record<1 | 2 | 3, string> = {
+  1: 'I · The Sleeper',
+  2: 'II · The Hunter',
+  3: 'III · The Grief',
+};
 
 function setCallout(
   state: CombatState,
@@ -361,9 +425,13 @@ function addResolve(state: CombatState, amount: number): void {
 
 export function resetCombatState(state: CombatState, preserveKills = true): void {
   const kills = preserveKills ? state.killsCount : 0;
+  const maxHp = state.boatMaxHp;
+  const reloadMul = state.reloadMul;
+  const damageMul = state.damageMul;
   const fresh = createInitialCombatState();
   fresh.killsCount = kills;
   Object.assign(state, fresh);
+  applyProgressionToCombat(state, { maxHp, reloadMul, damageMul });
 }
 
 export function repairBoat(state: CombatState): void {
@@ -430,6 +498,13 @@ export function toggleMonsterSpawner(
   state.orbitDirTimer = 6.5;
   state.monsterHp = COMBAT_CONFIG.bossMaxHp;
   state.monsterMaxHp = COMBAT_CONFIG.bossMaxHp;
+  state.bossStage = 1;
+  state.bossDiveTimer = 0;
+  state.bossDiveCooldown = 12.0;
+  state.frostRingActive = false;
+  state.frostRingRadius = 68;
+  state.harpoonHits = 0;
+  state.bossFreed = false;
   state.emergeFactor = 0;
   state.throwCooldown = COMBAT_CONFIG.bossFirstMeteorDelay;
   state.windupTimer = 0;
@@ -551,6 +626,7 @@ export function fireBowChaser(
   const chargeRatio = clampedCharge / COMBAT_CONFIG.bowChargedMaxTime;
   const damage = Math.round(
     COMBAT_CONFIG.bowBaseDamage *
+      state.damageMul *
       (isCharged ? 1 + chargeRatio * (COMBAT_CONFIG.bowChargedDamageMul - 1) : 1),
   );
 
@@ -652,7 +728,7 @@ export function fireBroadside(
     slot.id = state.nextId++;
     slot.active = true;
     slot.kind = 'broadside';
-    slot.damage = COMBAT_CONFIG.broadsideDamagePerBall;
+    slot.damage = Math.round(COMBAT_CONFIG.broadsideDamagePerBall * state.damageMul);
     slot.x = boat.x + dirBaseX * 2.1 + fwdX * along;
     slot.y = boat.y + 1.85;
     slot.z = boat.z + dirBaseZ * 2.1 + fwdZ * along;
@@ -784,10 +860,68 @@ function applyBossDamage(
     weakpoint,
   });
 
+  // Phase 3: Harpoon shatter mechanic frees the Hoarfather peacefully!
+  if (state.bossStage === 3 && state.phase === 'active' && damage >= 6) {
+    state.harpoonHits = Math.min(3, state.harpoonHits + 1);
+    state.events.push({ type: 'harpoon_shatter', hitCount: state.harpoonHits, x: hitX, y: hitY, z: hitZ });
+    if (state.harpoonHits >= 3) {
+      state.monsterHp = 0;
+      state.bossFreed = true;
+      state.phase = 'despawning';
+      state.phaseTimer = 2.6;
+      state.windupTimer = 0;
+      state.frostRingActive = false;
+      state.killsCount++;
+      for (const m of state.meteors) {
+        if (m.active) {
+          m.active = false;
+          m.y = -100;
+        }
+      }
+      state.events.push({ type: 'boss_freed', x: state.monsterX, y: state.monsterY + 5.8, z: state.monsterZ });
+      setCallout(state, 'Last Harpoon Shattered — Freed!', 'good', 3.4);
+      return;
+    }
+    setCallout(state, `Harpoon Shattered! (${state.harpoonHits}/3)`, 'good', 1.8);
+  }
+
+  // Automatic 3-phase escalation thresholds
+  if (state.bossStage === 1 && state.monsterHp > 0 && state.monsterHp <= 115) {
+    state.bossStage = 2;
+    state.bossDiveCooldown = 2.5;
+    state.events.push({
+      type: 'boss_phase_change',
+      stage: 2,
+      label: BOSS_STAGE_LABELS[2],
+      x: state.monsterX,
+      y: state.monsterY + 5.0,
+      z: state.monsterZ,
+    });
+    setCallout(state, 'PHASE II · THE HUNTER', 'warn', 2.4);
+  } else if (state.bossStage === 2 && state.monsterHp > 0 && state.monsterHp <= 55) {
+    state.bossStage = 3;
+    state.bossDiveTimer = 0;
+    state.frostRingActive = true;
+    state.frostRingCenterX = state.monsterX;
+    state.frostRingCenterZ = state.monsterZ;
+    state.frostRingRadius = 64;
+    state.events.push({
+      type: 'boss_phase_change',
+      stage: 3,
+      label: BOSS_STAGE_LABELS[3],
+      x: state.monsterX,
+      y: state.monsterY + 5.0,
+      z: state.monsterZ,
+    });
+    setCallout(state, 'PHASE III · HIT 3 HARPOONS!', 'warn', 2.8);
+  }
+
   if (state.monsterHp <= 0) {
-    state.phase = 'dead';
-    state.phaseTimer = COMBAT_CONFIG.bossDeathDuration;
+    state.bossFreed = true;
+    state.phase = 'despawning';
+    state.phaseTimer = 2.6;
     state.windupTimer = 0;
+    state.frostRingActive = false;
     state.killsCount++;
     for (const m of state.meteors) {
       if (m.active) {
@@ -797,12 +931,12 @@ function applyBossDamage(
       }
     }
     state.events.push({
-      type: 'monster_killed',
+      type: 'boss_freed',
       x: state.monsterX,
       y: state.monsterY + 5.8,
       z: state.monsterZ,
     });
-    setCallout(state, 'Ice Creature Obliterated!', 'good', 4.0);
+    setCallout(state, 'The Hoarfather Bows — Freed!', 'good', 4.0);
   } else if (weakpoint) {
     setCallout(state, `MOUTH COUNTER! -${damage}`, 'good', 1.9);
   } else if (heavy) {
@@ -818,9 +952,16 @@ function selectAttackPattern(
   const speed = Math.hypot(state.trackedVelX, state.trackedVelZ);
   const turningHard = Math.abs(state.trackedYawRate) > 0.25 || Math.abs(boat.yawRate) > 0.25;
   let pool: FishAttackPattern[];
-  if (speed < 2.5) pool = ['direct', 'skim_fast', 'flank_cross', 'direct'];
-  else if (turningHard) pool = ['flank_cross', 'lead', 'skim_fast', 'direct'];
-  else pool = ['lead', 'lead', 'flank_cross', 'skim_fast', 'direct'];
+  if (state.bossStage === 1) {
+    // Phase 1 (The Sleeper): Direct Arc & Predictive Lead
+    pool = speed < 2.5 ? ['direct', 'direct', 'lead'] : ['direct', 'lead', 'lead'];
+  } else if (state.bossStage === 2) {
+    // Phase 2 (The Hunter): adds Flank Cross
+    pool = turningHard ? ['flank_cross', 'lead', 'flank_cross', 'direct'] : ['lead', 'flank_cross', 'direct'];
+  } else {
+    // Phase 3 (The Grief): adds Skim Volley
+    pool = ['skim_fast', 'skim_fast', 'flank_cross', 'lead'];
+  }
 
   let pick = pool[Math.floor(rng() * pool.length)];
   if (pick === state.lastPattern && state.repeatCount >= 1) {
@@ -1107,26 +1248,76 @@ export function stepCombat(
       state.throwCooldown = COMBAT_CONFIG.bossFirstMeteorDelay;
     }
   } else if (state.phase === 'active') {
-    state.emergeFactor = 1;
-    state.orbitDirTimer -= dt;
-    if (state.orbitDirTimer <= 0) {
-      state.orbitDir = -state.orbitDir;
-      state.orbitDirTimer = 6.0 + rng() * 5.0;
+    // Phase 2 (The Hunter): periodic ice dive leaving cracking line telegraph
+    if (state.bossStage === 2 && !state.boatSunk) {
+      if (state.bossDiveTimer > 0) {
+        state.bossDiveTimer -= dt;
+        state.emergeFactor = Math.max(0.08, state.bossDiveTimer / 2.2 * 0.25);
+        state.monsterX += (state.diveTargetX - state.monsterX) * Math.min(1, dt * 3.0);
+        state.monsterZ += (state.diveTargetZ - state.monsterZ) * Math.min(1, dt * 3.0);
+        state.monsterY = sampleWaveHeight(state.monsterX, state.monsterZ, time, ampScale, speedScale) - 11.5;
+        if (state.bossDiveTimer <= 0) {
+          state.bossDiveTimer = 0;
+          state.emergeFactor = 1;
+          state.bossDiveCooldown = 13.5;
+          state.throwCooldown = 2.0;
+          state.events.push({ type: 'boss_surface', x: state.monsterX, y: state.monsterY + 12, z: state.monsterZ });
+          setCallout(state, 'He Surfaces!', 'warn', 1.4);
+        }
+      } else {
+        state.bossDiveCooldown -= dt;
+        if (state.bossDiveCooldown <= 0 && state.windupTimer <= 0) {
+          const flankAng = boat.heading + (rng() > 0.5 ? 0.8 : -0.8);
+          state.diveTargetX = boat.x - Math.sin(flankAng) * 44;
+          state.diveTargetZ = boat.z - Math.cos(flankAng) * 44;
+          state.bossDiveTimer = 2.2;
+          state.events.push({
+            type: 'boss_dive_start',
+            x: state.monsterX,
+            y: state.monsterY,
+            z: state.monsterZ,
+            targetX: state.diveTargetX,
+            targetZ: state.diveTargetZ,
+          });
+          setCallout(state, 'Diving! Watch the Ice Crack!', 'warn', 1.8);
+        }
+      }
     }
-    state.orbitAngle = Math.max(-0.92, Math.min(0.92, state.orbitAngle + state.orbitDir * 0.24 * dt));
 
-    const targetAngle = boat.heading + state.orbitAngle;
-    const desiredDist = Math.max(
-      COMBAT_CONFIG.bossMinRange,
-      Math.min(COMBAT_CONFIG.bossMaxRange, COMBAT_CONFIG.bossPreferredRange + Math.sin(time * 0.45) * 5.5 + Math.max(0, boat.speed) * 0.28),
-    );
-    const goalX = boat.x - Math.sin(targetAngle) * desiredDist;
-    const goalZ = boat.z - Math.cos(targetAngle) * desiredDist;
-    const mLerp = 1 - Math.exp(-(state.staggerTimer > 0 ? 0.65 : 2.15) * dt);
-    state.monsterX += (goalX - state.monsterX) * mLerp;
-    state.monsterZ += (goalZ - state.monsterZ) * mLerp;
-    state.monsterY = sampleWaveHeight(state.monsterX, state.monsterZ, time, ampScale, speedScale) + Math.sin(time * 2.1) * 0.35 + (state.windupTimer > 0 ? 0.95 : 0);
-    state.monsterHeading = Math.atan2(boat.x - state.monsterX, boat.z - state.monsterZ);
+    // Phase 3 (The Grief): closing frost ring around the arena
+    if (state.bossStage === 3 && state.frostRingActive) {
+      state.frostRingRadius = Math.max(34, state.frostRingRadius - dt * 1.45);
+      const rDist = Math.hypot(boat.x - state.frostRingCenterX, boat.z - state.frostRingCenterZ);
+      if (rDist > state.frostRingRadius) {
+        const pullX = (state.frostRingCenterX - boat.x) / Math.max(0.1, rDist);
+        const pullZ = (state.frostRingCenterZ - boat.z) / Math.max(0.1, rDist);
+        boat.x += pullX * 6.5 * dt;
+        boat.z += pullZ * 6.5 * dt;
+      }
+    }
+
+    if (state.bossDiveTimer <= 0) {
+      state.emergeFactor = 1;
+      state.orbitDirTimer -= dt;
+      if (state.orbitDirTimer <= 0) {
+        state.orbitDir = -state.orbitDir;
+        state.orbitDirTimer = 6.0 + rng() * 5.0;
+      }
+      state.orbitAngle = Math.max(-0.92, Math.min(0.92, state.orbitAngle + state.orbitDir * 0.24 * dt));
+
+      const targetAngle = boat.heading + state.orbitAngle;
+      const desiredDist = Math.max(
+        COMBAT_CONFIG.bossMinRange,
+        Math.min(COMBAT_CONFIG.bossMaxRange, COMBAT_CONFIG.bossPreferredRange + Math.sin(time * 0.45) * 5.5 + Math.max(0, boat.speed) * 0.28),
+      );
+      const goalX = boat.x - Math.sin(targetAngle) * desiredDist;
+      const goalZ = boat.z - Math.cos(targetAngle) * desiredDist;
+      const mLerp = 1 - Math.exp(-(state.staggerTimer > 0 ? 0.65 : 2.15) * dt);
+      state.monsterX += (goalX - state.monsterX) * mLerp;
+      state.monsterZ += (goalZ - state.monsterZ) * mLerp;
+      state.monsterY = sampleWaveHeight(state.monsterX, state.monsterZ, time, ampScale, speedScale) + Math.sin(time * 2.1) * 0.35 + (state.windupTimer > 0 ? 0.95 : 0);
+      state.monsterHeading = Math.atan2(boat.x - state.monsterX, boat.z - state.monsterZ);
+    }
 
     // Check high-speed ship RAM (> 24 kt)
     const speedKnots = Math.abs(boat.speed) * 1.94384;
@@ -1157,8 +1348,8 @@ export function stepCombat(
       setCallout(state, `RAM IMPACT! +${COMBAT_CONFIG.resolveRamGain} Resolve`, 'good', 1.8);
     }
 
-    // Meteor attack cadence (5s gap)
-    if (!state.boatSunk) {
+    // Meteor attack cadence (5s gap, paused during dive)
+    if (!state.boatSunk && state.bossDiveTimer <= 0) {
       if (state.windupTimer > 0) {
         state.windupTimer -= dt;
         if (state.windupTimer <= 0) {
@@ -1440,6 +1631,12 @@ export function buildCombatHudSnapshot(state: CombatState, boat: BoatState): Com
       bellSilenceBeat: state.bellPendingImpactTimer > 0,
       lensBeadsAlpha: Math.min(1, state.lensBeadsTimer / 1.4),
       hitStopActive: state.hitStopTimer > 0,
+      bossStage: state.bossStage,
+      bossStageLabel: BOSS_STAGE_LABELS[state.bossStage],
+      bossDiving: state.bossDiveTimer > 0,
+      harpoonHits: state.harpoonHits,
+      frostRingActive: state.frostRingActive,
+      frostRingRadius: state.frostRingRadius,
     },
   };
 }

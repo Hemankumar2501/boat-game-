@@ -49,6 +49,7 @@ export interface SaveDataV1 {
   renown: number;
   crewJoined: CrewId[];
   bellsRung: BellId[];
+  equippedBell: BellId;
   discoveredIslands: string[];
   seenCutscenes: string[];
   visitedOddities: string[];
@@ -73,6 +74,7 @@ export function createDefaultSave(captainName = 'Wren Halloway'): SaveDataV1 {
     renown: 0,
     crewJoined: ['captain'],
     bellsRung: [],
+    equippedBell: 'frost',
     discoveredIslands: [],
     seenCutscenes: [],
     visitedOddities: [],
@@ -198,6 +200,10 @@ export function migrateSave(raw: unknown): SaveDataV1 {
     renown: clampInt(obj.renown, 0),
     crewJoined: rawCrew,
     bellsRung: rawBells,
+    equippedBell:
+      typeof obj.equippedBell === 'string' && VALID_BELLS.has(obj.equippedBell)
+        ? (obj.equippedBell as BellId)
+        : rawBells[0] ?? 'frost',
     discoveredIslands: cleanStringArray(obj.discoveredIslands),
     seenCutscenes,
     visitedOddities: cleanStringArray(obj.visitedOddities),

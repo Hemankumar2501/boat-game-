@@ -96,6 +96,9 @@ export interface WorldHudSnapshot {
   playerZ: number;
   rewardBanner: string;
   rewardBannerAlpha: number;
+  regionId?: import('./world/regions').RegionId;
+  regionName?: string;
+  regionTwistActive?: string | null;
 }
 
 export interface HudSnapshot {

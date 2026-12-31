@@ -200,21 +200,25 @@ export function CutsceneOverlay({
         </div>
       )}
 
-      {/* Shot 4: Title in Silence — PELAGIC, Seven Drowned Bells drawn by a wake */}
+      {/* Shot 4 / Boss Reveal: Titlecard ("PELAGIC" or "THE HOARFATHER") */}
       {snapshot.active && isTitleCard && (
         <div
           data-testid="cine-stage-titlecard"
-          className="absolute inset-0 bg-[#040c16] flex flex-col items-center justify-center px-6 text-center"
+          className={`absolute inset-0 flex flex-col items-center justify-center px-6 text-center ${
+            snapshot.cutsceneId === 'hoarfather_reveal'
+              ? 'bg-[rgba(4,12,24,0.58)]'
+              : 'bg-[#040c16]'
+          }`}
         >
           <div className="relative flex flex-col items-center">
             <h1
-              className="font-display text-6xl sm:text-8xl tracking-[0.22em] text-[#fbf7ef] font-semibold"
+              className="font-display text-5xl sm:text-8xl tracking-[0.2em] text-[#fbf7ef] font-semibold"
               style={{
-                opacity: Math.min(1, snapshot.shotTime / 1.4),
+                opacity: Math.min(1, snapshot.shotTime / 0.8),
                 transition: 'opacity 0.2s linear',
               }}
             >
-              PELAGIC
+              {snapshot.cutsceneId === 'hoarfather_reveal' ? 'THE HOARFATHER' : 'PELAGIC'}
             </h1>
             <svg viewBox="0 0 420 28" className="w-[260px] sm:w-[400px] h-7 mt-1 overflow-visible">
               <path
@@ -225,7 +229,7 @@ export function CutsceneOverlay({
                 strokeLinecap="round"
                 pathLength={100}
                 strokeDasharray="100"
-                strokeDashoffset={Math.max(0, 100 - ((snapshot.shotTime - 0.9) / 2.4) * 100)}
+                strokeDashoffset={Math.max(0, 100 - ((snapshot.shotTime - 0.3) / 1.8) * 100)}
               />
               <path
                 d="M 40 20 Q 140 12 240 20 T 380 20"
@@ -236,16 +240,18 @@ export function CutsceneOverlay({
                 opacity="0.7"
                 pathLength={100}
                 strokeDasharray="100"
-                strokeDashoffset={Math.max(0, 100 - ((snapshot.shotTime - 1.3) / 2.4) * 100)}
+                strokeDashoffset={Math.max(0, 100 - ((snapshot.shotTime - 0.6) / 1.8) * 100)}
               />
             </svg>
             <p
-              className="mt-2 text-xs sm:text-base tracking-[0.34em] uppercase text-[#f4d498]/90 font-medium"
+              className="mt-2 text-xs sm:text-base tracking-[0.3em] uppercase text-[#f4d498]/90 font-medium"
               style={{
-                opacity: Math.min(1, Math.max(0, (snapshot.shotTime - 1.6) / 1.2)),
+                opacity: Math.min(1, Math.max(0, (snapshot.shotTime - 0.7) / 0.9)),
               }}
             >
-              Seven Drowned Bells
+              {snapshot.cutsceneId === 'hoarfather_reveal'
+                ? 'Keeper Who Would Not Leave'
+                : 'Seven Drowned Bells'}
             </p>
           </div>
         </div>

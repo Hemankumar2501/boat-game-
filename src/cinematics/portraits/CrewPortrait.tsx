@@ -28,6 +28,7 @@ export function getSpeakerDisplayName(who: string): string {
  */
 export function CrewPortrait({ who, mood, mouthOpen, className = '' }: CrewPortraitProps) {
   const isBran = who === 'bran';
+  const isAsh = who === 'ash';
 
   // Mood-driven brow geometry
   const browPaths: Record<Mood, { l: string; r: string }> = {
@@ -98,7 +99,14 @@ export function CrewPortrait({ who, mood, mouthOpen, className = '' }: CrewPortr
         <rect width="108" height="108" fill={`url(#rim-${who})`} />
 
         {/* Coat & shoulders */}
-        {isBran ? (
+        {isAsh ? (
+          <g>
+            {/* Admiral Corvane Ash: calm slate-grey greatcoat with cloth-wrapped bell pin */}
+            <path d="M10 108 C14 80 28 74 54 74 C80 74 94 80 98 108 Z" fill="#475569" stroke="#0f172a" strokeWidth="2.6" />
+            <path d="M36 75 L54 104 L72 75" fill="#1e293b" stroke="#0f172a" strokeWidth="2" />
+            <circle cx="66" cy="88" r="4" fill="#cbd5e1" stroke="#334155" strokeWidth="1.4" />
+          </g>
+        ) : isBran ? (
           <g>
             <path d="M12 108 C14 82 28 76 54 76 C80 76 94 82 96 108 Z" fill="#8e5a23" stroke="#18212b" strokeWidth="2.6" />
             <path d="M35 76 L54 96 L73 76" fill="#2c3e50" stroke="#18212b" strokeWidth="2.2" />

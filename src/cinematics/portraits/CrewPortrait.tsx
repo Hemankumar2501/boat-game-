@@ -29,6 +29,8 @@ export function getSpeakerDisplayName(who: string): string {
 export function CrewPortrait({ who, mood, mouthOpen, className = '' }: CrewPortraitProps) {
   const isBran = who === 'bran';
   const isAsh = who === 'ash';
+  const isIlse = who === 'ilse';
+  const isPym = who === 'pym';
 
   // Mood-driven brow geometry
   const browPaths: Record<Mood, { l: string; r: string }> = {
@@ -106,6 +108,20 @@ export function CrewPortrait({ who, mood, mouthOpen, className = '' }: CrewPortr
             <path d="M36 75 L54 104 L72 75" fill="#1e293b" stroke="#0f172a" strokeWidth="2" />
             <circle cx="66" cy="88" r="4" fill="#cbd5e1" stroke="#334155" strokeWidth="1.4" />
           </g>
+        ) : isIlse ? (
+          <g>
+            {/* Ilse Quill: ink-navy navigator coat with map-lined lapels */}
+            <path d="M10 108 C14 80 28 74 54 74 C80 74 94 80 98 108 Z" fill="#1e3a5f" stroke="#0f172a" strokeWidth="2.6" />
+            <path d="M36 75 L54 102 L72 75" fill="#efe6d5" stroke="#0f172a" strokeWidth="2" />
+            <path d="M44 82 L60 88 M47 90 L58 94" stroke="#2c7da0" strokeWidth="1.5" strokeDasharray="3 2" />
+          </g>
+        ) : isPym ? (
+          <g>
+            {/* Mother Pym: warm burgundy smuggler shawl + brass ladle strap */}
+            <path d="M12 108 C14 80 28 74 54 74 C80 74 94 80 96 108 Z" fill="#7c2d3a" stroke="#18212b" strokeWidth="2.6" />
+            <path d="M26 78 L82 96" stroke="#d4a44d" strokeWidth="5" strokeLinecap="round" />
+            <circle cx="72" cy="92" r="5" fill="#f4d498" stroke="#5c4014" strokeWidth="1.4" />
+          </g>
         ) : isBran ? (
           <g>
             <path d="M12 108 C14 82 28 76 54 76 C80 76 94 82 96 108 Z" fill="#8e5a23" stroke="#18212b" strokeWidth="2.6" />
@@ -168,6 +184,14 @@ export function CrewPortrait({ who, mood, mouthOpen, className = '' }: CrewPortr
           <circle cx="0.6" cy="0.2" r="2.6" fill="#1c3044" />
           <circle cx="1.6" cy="-1.2" r="1.0" fill="#ffffff" />
         </g>
+        {/* Ilse Quill: brass round spectacles */}
+        {isIlse && (
+          <g fill="none" stroke="#c89a45" strokeWidth="1.8">
+            <circle cx="42" cy="53" r="8" />
+            <circle cx="66" cy="53" r="8" />
+            <line x1="50" y1="53" x2="58" y2="53" />
+          </g>
+        )}
 
         {/* Eyebrows */}
         <path d={brows.l} fill="none" stroke="#2c1d18" strokeWidth="2.8" strokeLinecap="round" />
@@ -179,12 +203,32 @@ export function CrewPortrait({ who, mood, mouthOpen, className = '' }: CrewPortr
         {/* Mouth (2-frame animated) */}
         {renderMouth()}
 
-        {/* Front hair / cap */}
+        {/* Front hair / cap — distinct silhouette per crew member */}
         {isBran ? (
           <path d="M27 38 C32 22 76 22 81 38 C76 30 32 30 27 38 Z" fill="#6b4423" stroke="#18212b" strokeWidth="2.2" />
+        ) : isIlse ? (
+          <g>
+            {/* High navigator hair bun + brass quill pin */}
+            <circle cx="54" cy="14" r="10" fill="#2d3748" stroke="#0f172a" strokeWidth="2.2" />
+            <line x1="40" y1="22" x2="72" y2="6" stroke="#f4d498" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M29 44 C30 24 78 24 79 44 C70 30 38 30 29 44 Z" fill="#2d3748" stroke="#0f172a" strokeWidth="2.2" />
+          </g>
+        ) : isPym ? (
+          <g>
+            {/* Silver curls & burgundy smuggler headscarf */}
+            <path d="M26 42 C24 22 84 22 82 42 C72 28 36 28 26 42 Z" fill="#cbd5e1" stroke="#18212b" strokeWidth="2.2" />
+            <path d="M24 34 Q54 14 84 34 L80 28 Q54 8 28 28 Z" fill="#9f1239" stroke="#18212b" strokeWidth="2.2" />
+          </g>
+        ) : isAsh ? (
+          <g>
+            {/* Swept iron-grey hair & flat officer brim */}
+            <path d="M26 40 C30 20 78 20 82 40 C72 28 36 28 26 40 Z" fill="#94a3b8" stroke="#0f172a" strokeWidth="2.2" />
+            <path d="M20 30 L88 30 L78 16 L30 16 Z" fill="#334155" stroke="#0f172a" strokeWidth="2.2" />
+            <line x1="30" y1="27" x2="78" y2="27" stroke="#cbd5e1" strokeWidth="2" />
+          </g>
         ) : (
           <g>
-            {/* Wind-swept dark hair fringe + tricorn-inspired patched wool cap */}
+            {/* Captain Wren: wind-swept dark hair fringe + tricorn-inspired patched wool cap */}
             <path d="M27 42 C32 24 54 19 78 36 C68 30 57 34 51 28 C44 34 36 33 27 42 Z" fill="#2c1d18" stroke="#14181f" strokeWidth="2" />
             <path d="M18 33 Q52 10 89 31 Q55 24 18 33 Z" fill="#1c364b" stroke="#101820" strokeWidth="2.4" />
             <path d="M36 22 Q52 18 68 23" fill="none" stroke="#f4d498" strokeWidth="1.8" strokeDasharray="4 3" />

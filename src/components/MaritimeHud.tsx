@@ -1,39 +1,40 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   Crosshair,
   Heart,
   Pause,
   Play,
   RotateCcw,
+  Settings,
   ShieldAlert,
   Skull,
   Volume2,
   VolumeX,
   Wind,
+  X,
+  Zap,
 } from 'lucide-react';
+import { ATMOSPHERE_PRESETS } from '../game/atmosphere';
+import type { GameState } from '../game/core/stateMachine';
 import {
   SEA_PRESETS,
   type CameraMode,
-  type GamePhase,
   type HudSnapshot,
   type SeaState,
   type TimeOfDay,
   type WeatherMode,
 } from '../game/types';
-import { ATMOSPHERE_PRESETS } from '../game/atmosphere';
 import { WEATHER_PRESETS } from '../game/weather';
 
 interface MaritimeHudProps {
-  phase: GamePhase;
+  gameState: GameState;
   hud: HudSnapshot;
   seaState: SeaState;
   timeOfDay: TimeOfDay;
   weatherMode: WeatherMode;
   cameraMode: CameraMode;
   muted: boolean;
-  dockOpen: boolean;
+  settingsOpen: boolean;
   aimLocked: boolean;
   onStart: () => void;
   onResume: () => void;
@@ -49,7 +50,7 @@ interface MaritimeHudProps {
   onWeatherModeChange: (w: WeatherMode) => void;
   onCameraModeChange: (c: CameraMode) => void;
   onToggleMute: () => void;
-  onToggleDock: () => void;
+  onToggleSettings: () => void;
   onTouchControl: (throttle: number, steer: number, boost: boolean) => void;
 }
 
@@ -65,17 +66,18 @@ const CAMERA_OPTIONS: Array<{ id: CameraMode; label: string }> = [
 
 export function MaritimeHud(props: MaritimeHudProps) {
   const {
-    phase,
+    gameState,
     hud,
     seaState,
     timeOfDay,
     weatherMode,
     cameraMode,
     muted,
-    dockOpen,
+    settingsOpen,
     aimLocked,
   } = props;
 
+  const isPlayable = gameState === 'sailing' || gameState === 'combat';
   const combat = hud.combat;
   const monsterActive =
     combat !== undefined &&
@@ -85,13 +87,50 @@ export function MaritimeHud(props: MaritimeHudProps) {
     combat !== undefined &&
     (monsterVisible || combat.boatHp < combat.boatMaxHp || combat.reloadRemainingSec > 0 || combat.killsCount > 0);
 
-  // Zero-re-render floating crosshair tracker when aiming at the sea monster
+  // Subtle fade after 4 s of calm sailing (never during combat, pause, or settings)
+  const [calmFaded, setCalmFaded] = useState(false);
+  const calmTimerRef = useRef<number | null>(null);
+
+  const wakeHud = useCallback(() => {
+    setCalmFaded(false);
+    if (calmTimerRef.current !== null) window.clearTimeout(calmTimerRef.current);
+    if (gameState === 'sailing' && !settingsOpen && !showCombatStats) {
+      calmTimerRef.current = window.setTimeout(() => setCalmFaded(true), 4000);
+    }
+  }, [gameState, settingsOpen, showCombatStats]);
+
+  useEffect(() => {
+    wakeHud();
+    window.addEventListener('pointermove', wakeHud, { passive: true });
+    window.addEventListener('keydown', wakeHud);
+    return () => {
+      if (calmTimerRef.current !== null) window.clearTimeout(calmTimerRef.current);
+      window.removeEventListener('pointermove', wakeHud);
+      window.removeEventListener('keydown', wakeHud);
+    };
+  }, [wakeHud]);
+
+  // Detect coarse-pointer devices (phones/tablets in portrait OR landscape)
+  const [isTouchDevice, setIsTouchDevice] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(pointer: coarse)');
+    const onChange = () => setIsTouchDevice(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // Zero-re-render floating crosshair tracker when aiming during combat
   const crosshairRef = useRef<HTMLDivElement | null>(null);
   const lastMouseRef = useRef({ x: 0, y: 0 });
   const [pointerSeen, setPointerSeen] = useState(false);
 
   useEffect(() => {
-    if (!monsterActive || phase !== 'playing') {
+    if (!monsterActive || !isPlayable) {
       setPointerSeen(false);
       return;
     }
@@ -106,7 +145,7 @@ export function MaritimeHud(props: MaritimeHudProps) {
     };
     window.addEventListener('pointermove', onMove, { passive: true });
     return () => window.removeEventListener('pointermove', onMove);
-  }, [monsterActive, phase]);
+  }, [monsterActive, isPlayable]);
 
   useEffect(() => {
     if (pointerSeen && crosshairRef.current) {
@@ -114,29 +153,34 @@ export function MaritimeHud(props: MaritimeHudProps) {
     }
   }, [pointerSeen]);
 
-  // Track active pointer-held mobile helm buttons
-  const [touchState, setTouchState] = useState({ fwd: false, rev: false, left: false, right: false });
+  // Track active pointer-held touch controls (with Boost)
+  const [touchState, setTouchState] = useState({
+    fwd: false,
+    rev: false,
+    left: false,
+    right: false,
+    boost: false,
+  });
   const touchRef = useRef(touchState);
 
   const emitTouch = useCallback(
-    (next: { fwd: boolean; rev: boolean; left: boolean; right: boolean }) => {
+    (next: typeof touchState) => {
       touchRef.current = next;
       setTouchState(next);
       const thr = (next.fwd ? 1 : 0) - (next.rev ? 1 : 0);
       const str = (next.right ? 1 : 0) - (next.left ? 1 : 0);
-      props.onTouchControl(thr, str, false);
+      props.onTouchControl(thr, str, next.boost);
     },
     [props],
   );
 
-  // Clear touch state if phase leaves playing
   useEffect(() => {
-    if (phase !== 'playing') {
-      const zero = { fwd: false, rev: false, left: false, right: false };
+    if (!isPlayable) {
+      const zero = { fwd: false, rev: false, left: false, right: false, boost: false };
       touchRef.current = zero;
       setTouchState(zero);
     }
-  }, [phase]);
+  }, [isPlayable]);
 
   const bindHold = (key: keyof typeof touchState) => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -156,18 +200,16 @@ export function MaritimeHud(props: MaritimeHudProps) {
     },
   });
 
-  if (phase === 'title') {
+  if (gameState === 'title') {
     return (
       <div className="fixed inset-0 pointer-events-none flex flex-col justify-between items-center px-6 py-10 sm:py-14 z-10">
-        {/* Upper negative-space title lockup over serene sky */}
         <div className="flex flex-col items-center text-center mt-2 sm:mt-4">
           <svg
             viewBox="0 0 360 88"
-            className="w-[270px] sm:w-[360px] h-auto title-text-shadow"
+            className="w-[260px] sm:w-[360px] h-auto title-text-shadow"
             role="img"
             aria-label="Pelagic"
           >
-            {/* Delicate maritime compass rose & wave line emblem */}
             <line x1="88" y1="16" x2="152" y2="16" stroke="rgba(255,248,236,0.55)" strokeWidth="1" />
             <line x1="208" y1="16" x2="272" y2="16" stroke="rgba(255,248,236,0.55)" strokeWidth="1" />
             <path
@@ -190,8 +232,8 @@ export function MaritimeHud(props: MaritimeHudProps) {
             </text>
           </svg>
 
-          <p className="mt-1 text-sm sm:text-base text-white/90 tracking-[0.22em] font-medium title-text-shadow">
-            Endless Open Sea
+          <p className="mt-1 text-xs sm:text-sm text-white/90 tracking-[0.22em] font-medium uppercase title-text-shadow">
+            Seven Drowned Bells
           </p>
 
           <button
@@ -207,9 +249,8 @@ export function MaritimeHud(props: MaritimeHudProps) {
           </button>
         </div>
 
-        {/* Single flat borderless control hint in bottom safe margin */}
-        <p className="text-[12px] sm:text-[13px] text-white/95 tracking-wide hud-text-shadow text-center px-3 py-1 rounded bg-[rgba(4,16,30,0.28)]">
-          W/S Throttle · A/D Steer · Shift Boost · Space Horn · C Camera · H Controls
+        <p className="text-[11px] sm:text-[13px] text-white/95 tracking-wide hud-text-shadow text-center px-3 py-1 rounded bg-[rgba(4,16,30,0.28)] max-w-[92vw]">
+          W/S Sail · A/D Steer · Shift Boost · Space Horn · C View · H Free Sail
         </p>
       </div>
     );
@@ -229,15 +270,75 @@ export function MaritimeHud(props: MaritimeHudProps) {
 
   const calloutToneClass =
     combat?.calloutTone === 'danger'
-      ? 'bg-red-950/85 border-red-400/60 text-red-100'
+      ? 'bg-red-950/88 border-red-400/60 text-red-100'
       : combat?.calloutTone === 'good'
-        ? 'bg-emerald-950/85 border-emerald-400/60 text-emerald-100'
+        ? 'bg-emerald-950/88 border-emerald-400/60 text-emerald-100'
         : combat?.calloutTone === 'warn'
-          ? 'bg-amber-950/85 border-amber-400/60 text-amber-100'
-          : 'bg-[rgba(7,22,38,0.85)] border-white/25 text-white';
+          ? 'bg-amber-950/88 border-amber-400/60 text-amber-100'
+          : 'bg-[rgba(7,22,38,0.88)] border-white/25 text-white';
+
+  const bossBarContent = monsterVisible && combat && (
+    <div
+      data-testid="boss-bar"
+      className="flex flex-col items-center bg-[rgba(7,22,38,0.84)] border border-sky-400/35 rounded-md px-3 sm:px-4 py-1.5 sm:py-2 shadow-[0_8px_24px_rgba(0,0,0,0.42)] w-full max-w-[260px]"
+    >
+      <div className="w-full flex items-center justify-between gap-2 text-[10px] uppercase tracking-[0.14em] font-semibold">
+        <span className="inline-flex items-center gap-1.5 text-sky-200 truncate">
+          <Skull className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+          Ice Creature
+        </span>
+        <span className="font-mono text-white/80 tabular-nums shrink-0">
+          {combat.monsterPhase === 'dead'
+            ? 'SLAIN'
+            : combat.monsterPhase === 'despawning'
+              ? 'LEAVING'
+              : `${combat.monsterDistanceMeters}m`}
+        </span>
+      </div>
+
+      <div
+        className="w-full flex items-center gap-1.5 mt-1.5"
+        aria-label={`Monster health ${combat.monsterHp} of ${combat.monsterMaxHp}`}
+      >
+        {Array.from({ length: combat.monsterMaxHp }).map((_, idx) => (
+          <div
+            key={idx}
+            className={`flex-1 h-2 rounded-sm border transition-all duration-200 ${
+              idx < combat.monsterHp
+                ? combat.isWindingUp
+                  ? 'bg-orange-400 border-orange-200 shadow-[0_0_8px_rgba(251,146,60,0.8)]'
+                  : 'bg-rose-500 border-rose-300/60'
+                : 'bg-white/10 border-white/10'
+            }`}
+          />
+        ))}
+      </div>
+
+      <div className="mt-1 text-[10px] font-medium tracking-wide text-center truncate w-full">
+        {combat.monsterPhase === 'active' && combat.isWindingUp && (
+          <span className="text-sky-300 font-semibold animate-pulse">
+            Charging Meteor · {combat.attackPatternLabel}
+          </span>
+        )}
+        {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount > 0 && (
+          <span className="text-amber-300 font-semibold">
+            Meteor Incoming · {combat.nearestFishEtaSec?.toFixed(1)}s
+          </span>
+        )}
+        {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount === 0 && (
+          <span className="text-white/70 font-mono tabular-nums">
+            Next meteor in {combat.throwCooldownSec.toFixed(1)}s
+          </span>
+        )}
+        {combat.monsterPhase === 'spawning' && (
+          <span className="text-teal-300">Surfacing...</span>
+        )}
+      </div>
+    </div>
+  );
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-10 flex flex-col justify-between">
+    <div className="fixed inset-0 pointer-events-none z-10 flex flex-col justify-between overflow-hidden">
       {/* Subtle hit vignette / dodge-heal edge glow */}
       {combat && combat.hitVignetteAlpha > 0.01 && (
         <div
@@ -260,7 +361,7 @@ export function MaritimeHud(props: MaritimeHudProps) {
       )}
 
       {/* Floating mouse aim crosshair reticle during active monster fight */}
-      {phase === 'playing' && monsterActive && !combat?.boatSunk && pointerSeen && (
+      {isPlayable && monsterActive && !combat?.boatSunk && pointerSeen && (
         <div
           ref={crosshairRef}
           className="fixed top-0 left-0 pointer-events-none z-20 -ml-7 -mt-7 flex flex-col items-center"
@@ -304,290 +405,328 @@ export function MaritimeHud(props: MaritimeHudProps) {
         </div>
       )}
 
-      {/* Top perimeter corner clusters — >90% clear unobstructed sea */}
-      <div className="flex items-start justify-between px-4 sm:px-6 pt-4 sm:pt-5 gap-3">
-        {/* Top-left nautical readout + Boat HP & Cannon Reload when in combat */}
-        <div className="flex flex-col gap-2.5">
-          <div
-            className="flex items-baseline gap-4 sm:gap-6 hud-text-shadow"
-            aria-live="polite"
-            data-testid="hud-readout"
-          >
-          <div className="flex flex-col">
-            <span className="font-mono tabular-nums text-3xl sm:text-4xl font-semibold text-white leading-none">
-              {speedDisplay}
-              <span className="text-xs sm:text-sm font-sans font-medium text-white/80 ml-1 tracking-wider">
-                KT
-              </span>
-            </span>
-            <span className="text-[10px] sm:text-[11px] font-medium text-white/75 tracking-[0.16em] uppercase mt-1">
-              Speed
-            </span>
-          </div>
-
-          <div className="flex flex-col">
-            <span className="font-mono tabular-nums text-xl sm:text-2xl font-semibold text-white leading-none">
-              {headingDisplay}°
-              <span className="text-xs font-sans font-semibold text-[#f4d498] ml-1.5 tracking-wider">
-                {hud.cardinal}
-              </span>
-            </span>
-            <span className="text-[10px] sm:text-[11px] font-medium text-white/75 tracking-[0.16em] uppercase mt-1">
-              Heading
-            </span>
-          </div>
-
-          <div className="flex flex-col">
-            <span className="font-mono tabular-nums text-xl sm:text-2xl font-semibold text-white/95 leading-none inline-flex items-center gap-1.5">
-              <span>{Math.round(hud.windKnots)}</span>
-              <span className="text-[11px] font-sans font-medium text-white/75">KT</span>
-              <svg
-                viewBox="0 0 16 16"
-                className="w-3.5 h-3.5 text-[#f4d498] shrink-0"
-                style={{ transform: `rotate(${Math.round(hud.windDeg)}deg)` }}
-                aria-hidden="true"
-              >
-                <path d="M8 1.5L12.5 13.5L8 10.6L3.5 13.5Z" fill="currentColor" />
-              </svg>
-            </span>
-            <span className="text-[10px] sm:text-[11px] font-medium text-white/75 tracking-[0.16em] uppercase mt-1">
-              Wind · {hud.weatherLabel}
-            </span>
-          </div>
-
-          {hud.isFogOrStorm && (
-            <div className="hidden md:flex flex-col">
-              <span className="font-mono tabular-nums text-xl font-semibold text-white/95 leading-none">
-                {Math.round(hud.visibilityMeters)}
-                <span className="text-xs font-sans font-medium text-white/75 ml-1">M</span>
-              </span>
-              <span className="text-[10px] font-medium text-white/75 tracking-[0.16em] uppercase mt-1">
-                Visibility
-              </span>
-            </div>
-          )}
-
-          <div className="hidden sm:flex flex-col">
-            <span className="font-mono tabular-nums text-xl font-semibold text-white/95 leading-none">
-              {distDisplay}
-              <span className="text-xs font-sans font-medium text-white/75 ml-1">NM</span>
-            </span>
-            <span className="text-[10px] font-medium text-white/75 tracking-[0.16em] uppercase mt-1">
-              Logged
-            </span>
-          </div>
-          </div>
-
-          {/* Boat Hull HP & 30s Cannon Reload panel */}
-          {showCombatStats && combat && (
-            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 bg-[rgba(7,22,38,0.78)] border border-white/15 rounded-md px-3 py-2 shadow-[0_6px_20px_rgba(0,0,0,0.34)] w-fit">
-              <div className="flex flex-col min-w-[126px]">
-                <div className="flex items-center justify-between text-[10px] font-semibold tracking-[0.12em] uppercase mb-1">
-                  <span className="inline-flex items-center gap-1 text-white/85">
-                    <Heart
-                      className={`w-3 h-3 ${combat.regenActive ? 'text-emerald-400 animate-pulse' : 'text-rose-400'}`}
-                      aria-hidden="true"
-                    />
-                    Hull HP
-                  </span>
-                  <span className={`font-mono tabular-nums ${combat.regenActive ? 'text-emerald-300' : 'text-white'}`}>
-                    {combat.boatHp}/{combat.boatMaxHp}
-                    {combat.regenActive ? ' +' : ''}
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-150 ${
-                      hpPct > 55
-                        ? combat.regenActive
-                          ? 'bg-emerald-400'
-                          : 'bg-sky-400'
-                        : hpPct > 25
-                          ? 'bg-amber-400'
-                          : 'bg-rose-500'
-                    }`}
-                    style={{ width: `${hpPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="w-px h-7 bg-white/15" aria-hidden="true" />
-
-              <div className="flex flex-col min-w-[128px]">
-                <div className="flex items-center justify-between text-[10px] font-semibold tracking-[0.12em] uppercase mb-1">
-                  <span className="inline-flex items-center gap-1 text-white/85">
-                    <Crosshair className="w-3 h-3 text-[#f4d498]" aria-hidden="true" />
-                    Cannon
-                  </span>
-                  <span className={`font-mono tabular-nums ${combat.ammo > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
-                    {combat.ammo > 0 ? 'READY' : `${combat.reloadRemainingSec.toFixed(1)}s`}
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-100 ${
-                      combat.ammo > 0 ? 'bg-emerald-400' : 'bg-amber-400'
-                    }`}
-                    style={{ width: `${reloadPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="hidden sm:flex items-center gap-3 text-[10px] uppercase tracking-[0.12em] text-white/75 pl-1">
-                <span>
-                  Dodged <strong className="font-mono text-emerald-300 ml-0.5">{combat.dodgedCount}</strong>
+      {/* Top HUD Shell — guaranteed zero overflow at 360, 768, 1024, 1200, 1440, 1920 px */}
+      <div
+        className={`w-full box-border px-3 sm:px-5 pt-[max(12px,env(safe-area-inset-top))] transition-opacity duration-500 ${
+          calmFaded && !settingsOpen && !showCombatStats ? 'opacity-65 hover:opacity-100' : 'opacity-100'
+        }`}
+      >
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2 sm:gap-3 w-full">
+          {/* Left: compact nautical readout */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <div
+              className="flex flex-wrap items-baseline gap-x-3 sm:gap-x-5 gap-y-1 hud-text-shadow min-w-0"
+              aria-live="polite"
+              data-testid="hud-readout"
+            >
+              <div className="flex flex-col shrink-0">
+                <span className="font-mono tabular-nums text-2xl sm:text-3xl font-semibold text-white leading-none">
+                  {speedDisplay}
+                  <span className="text-[11px] font-sans font-medium text-white/80 ml-1 tracking-wider">KT</span>
                 </span>
-                {combat.killsCount > 0 && (
-                  <span>
-                    Slain <strong className="font-mono text-[#f4d498] ml-0.5">{combat.killsCount}</strong>
+                <span className="text-[9px] sm:text-[10px] font-medium text-white/75 tracking-[0.14em] uppercase mt-0.5">
+                  Speed
+                </span>
+              </div>
+
+              <div className="flex flex-col shrink-0">
+                <span className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-white leading-none">
+                  {headingDisplay}°
+                  <span className="text-[11px] font-sans font-semibold text-[#f4d498] ml-1">{hud.cardinal}</span>
+                </span>
+                <span className="text-[9px] sm:text-[10px] font-medium text-white/75 tracking-[0.14em] uppercase mt-0.5">
+                  Hdg
+                </span>
+              </div>
+
+              <div className="flex flex-col shrink-0">
+                <span className="font-mono tabular-nums text-base sm:text-lg font-semibold text-white/95 leading-none inline-flex items-center gap-1">
+                  <span>{Math.round(hud.windKnots)}</span>
+                  <span className="text-[10px] font-sans font-medium text-white/75">KT</span>
+                  <svg
+                    viewBox="0 0 16 16"
+                    className="w-3 h-3 text-[#f4d498] shrink-0"
+                    style={{ transform: `rotate(${Math.round(hud.windDeg)}deg)` }}
+                    aria-hidden="true"
+                  >
+                    <path d="M8 1.5L12.5 13.5L8 10.6L3.5 13.5Z" fill="currentColor" />
+                  </svg>
+                </span>
+                <span className="text-[9px] sm:text-[10px] font-medium text-white/75 tracking-[0.12em] uppercase mt-0.5 whitespace-nowrap">
+                  {hud.weatherLabel}
+                </span>
+              </div>
+
+              {hud.isFogOrStorm && (
+                <div className="hidden md:flex flex-col shrink-0">
+                  <span className="font-mono tabular-nums text-base sm:text-lg font-semibold text-white/95 leading-none">
+                    {Math.round(hud.visibilityMeters)}
+                    <span className="text-[10px] font-sans font-medium text-white/75 ml-0.5">M</span>
                   </span>
-                )}
+                  <span className="text-[9px] sm:text-[10px] font-medium text-white/75 tracking-[0.12em] uppercase mt-0.5">
+                    Vis
+                  </span>
+                </div>
+              )}
+
+              <div className="hidden sm:flex flex-col shrink-0">
+                <span className="font-mono tabular-nums text-base sm:text-lg font-semibold text-white/95 leading-none">
+                  {distDisplay}
+                  <span className="text-[10px] font-sans font-medium text-white/75 ml-0.5">NM</span>
+                </span>
+                <span className="text-[9px] sm:text-[10px] font-medium text-white/75 tracking-[0.12em] uppercase mt-0.5">
+                  Log
+                </span>
               </div>
             </div>
+
+            {/* Compact Hull HP & Cannon reload panel */}
+            {showCombatStats && combat && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-[rgba(7,22,38,0.82)] border border-white/15 rounded-md px-2.5 sm:px-3 py-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.34)] w-fit max-w-full">
+                <div className="flex flex-col w-[104px] sm:w-[122px]">
+                  <div className="flex items-center justify-between text-[10px] font-semibold tracking-[0.1em] uppercase mb-1">
+                    <span className="inline-flex items-center gap-1 text-white/85">
+                      <Heart
+                        className={`w-3 h-3 ${combat.regenActive ? 'text-emerald-400 animate-pulse' : 'text-rose-400'}`}
+                        aria-hidden="true"
+                      />
+                      HP
+                    </span>
+                    <span className={`font-mono tabular-nums ${combat.regenActive ? 'text-emerald-300' : 'text-white'}`}>
+                      {combat.boatHp}/{combat.boatMaxHp}
+                      {combat.regenActive ? '+' : ''}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        hpPct > 55
+                          ? combat.regenActive
+                            ? 'bg-emerald-400'
+                            : 'bg-sky-400'
+                          : hpPct > 25
+                            ? 'bg-amber-400'
+                            : 'bg-rose-500'
+                      }`}
+                      style={{ width: `${hpPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col w-[104px] sm:w-[122px]">
+                  <div className="flex items-center justify-between text-[10px] font-semibold tracking-[0.1em] uppercase mb-1">
+                    <span className="inline-flex items-center gap-1 text-white/85">
+                      <Crosshair className="w-3 h-3 text-[#f4d498]" aria-hidden="true" />
+                      Cannon
+                    </span>
+                    <span className={`font-mono tabular-nums ${combat.ammo > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                      {combat.ammo > 0 ? 'READY' : `${combat.reloadRemainingSec.toFixed(1)}s`}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-100 ${
+                        combat.ammo > 0 ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                      style={{ width: `${reloadPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="hidden sm:flex items-center gap-2.5 text-[10px] uppercase tracking-[0.1em] text-white/75">
+                  <span>
+                    Dodged <strong className="font-mono text-emerald-300">{combat.dodgedCount}</strong>
+                  </span>
+                  {combat.killsCount > 0 && (
+                    <span>
+                      Slain <strong className="font-mono text-[#f4d498]">{combat.killsCount}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Center boss bar (single DOM node — col 2 on xl+, spans cleanly beneath header on <1280px) */}
+          {monsterVisible && (
+            <div className="order-3 xl:order-2 col-span-2 xl:col-span-1 flex justify-center min-w-0 mt-1 xl:mt-0">
+              {bossBarContent}
+            </div>
           )}
+
+          {/* Right: minimal utility buttons — ALWAYS inside viewport! */}
+          <div className="order-2 xl:order-3 pointer-events-auto flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Sound ship horn"
+              title="Horn (Space)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onHorn();
+              }}
+              className="hidden sm:flex w-10 h-10 rounded-md bg-[rgba(7,22,38,0.72)] hover:bg-[rgba(12,34,58,0.9)] border border-white/15 text-white items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <Wind className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="settings-toggle-btn"
+              aria-expanded={settingsOpen}
+              aria-label="Free Sail & Settings"
+              title="Free Sail & Settings (H)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onToggleSettings();
+              }}
+              className={`w-10 h-10 rounded-md border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                settingsOpen
+                  ? 'bg-[#f4d498] border-[#f4d498] text-[#0a2239]'
+                  : 'bg-[rgba(7,22,38,0.72)] hover:bg-[rgba(12,34,58,0.9)] border-white/15 text-white'
+              }`}
+            >
+              {settingsOpen ? <X className="w-4 h-4" aria-hidden="true" /> : <Settings className="w-4 h-4" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="pause-btn"
+              aria-label={gameState === 'paused' ? 'Resume voyage' : 'Pause voyage'}
+              title="Pause (P / Esc)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (gameState === 'paused') props.onResume();
+                else props.onPause();
+              }}
+              className="w-10 h-10 rounded-md bg-[rgba(7,22,38,0.72)] hover:bg-[rgba(12,34,58,0.9)] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              {gameState === 'paused' ? <Play className="w-4 h-4" aria-hidden="true" /> : <Pause className="w-4 h-4" aria-hidden="true" />}
+            </button>
+          </div>
         </div>
 
-        {/* Top-center Monster Boss Health Bar (visible when Leviathan is spawned) */}
-        {monsterVisible && combat && (
-          <div className="hidden sm:flex flex-col items-center bg-[rgba(7,22,38,0.8)] border border-rose-400/35 rounded-md px-4 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.42)] min-w-[230px]">
-            <div className="w-full flex items-center justify-between gap-3 text-[10px] uppercase tracking-[0.16em] font-semibold">
-              <span className="inline-flex items-center gap-1.5 text-sky-200">
-                <Skull className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-                Ice Creature
+        {/* Settings / Free Sail popover drawer (keeps Weather/Sky/Sea/Camera accessible without cluttering HUD) */}
+        {settingsOpen && (
+          <div
+            data-testid="settings-drawer"
+            role="region"
+            aria-label="Free Sail and Settings"
+            className="pointer-events-auto ml-auto mt-2 w-full max-w-[300px] rounded-md bg-[rgba(7,22,38,0.92)] border border-white/20 p-3.5 shadow-[0_14px_38px_rgba(0,0,0,0.5)] flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+              <span className="text-[11px] uppercase tracking-[0.16em] font-semibold text-[#f4d498]">
+                Free Sail &amp; Settings
               </span>
-              <span className="font-mono text-white/80 tabular-nums">
-                {combat.monsterPhase === 'dead'
-                  ? 'SLAIN'
-                  : combat.monsterPhase === 'despawning'
-                    ? 'LEAVING'
-                    : `${combat.monsterDistanceMeters}m`}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                  onClick={props.onToggleMute}
+                  className="p-1.5 rounded bg-white/10 hover:bg-white/15 text-white cursor-pointer"
+                >
+                  {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset boat position"
+                  onClick={props.onRestart}
+                  className="p-1.5 rounded bg-white/10 hover:bg-white/15 text-white cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
-            <div className="w-full flex items-center gap-1.5 mt-1.5" aria-label={`Monster health ${combat.monsterHp} of ${combat.monsterMaxHp}`}>
-              {Array.from({ length: combat.monsterMaxHp }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className={`flex-1 h-2.5 rounded-sm border transition-all duration-200 ${
-                    idx < combat.monsterHp
-                      ? combat.isWindingUp
-                        ? 'bg-orange-400 border-orange-200 shadow-[0_0_8px_rgba(251,146,60,0.8)]'
-                        : 'bg-rose-500 border-rose-300/60'
-                      : 'bg-white/10 border-white/10'
-                  }`}
-                />
-              ))}
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.14em] text-white/60 mb-1.5">Camera View</div>
+              <div className="grid grid-cols-4 gap-1">
+                {CAMERA_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => props.onCameraModeChange(opt.id)}
+                    className={`py-1.5 rounded text-xs font-medium cursor-pointer transition-colors ${
+                      cameraMode === opt.id
+                        ? 'bg-[#f4d498] text-[#0a2239]'
+                        : 'bg-white/10 text-white/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="mt-1 flex items-center gap-2 text-[10px] font-medium tracking-wide">
-              {combat.monsterPhase === 'active' && combat.isWindingUp && (
-                <span className="text-sky-300 font-semibold animate-pulse">
-                  Charging Meteor · {combat.attackPatternLabel}
-                </span>
-              )}
-              {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount > 0 && (
-                <span className="text-amber-300 font-semibold">
-                  Meteor Incoming! Turn ({combat.nearestFishEtaSec?.toFixed(1)}s)
-                </span>
-              )}
-              {combat.monsterPhase === 'active' && !combat.isWindingUp && combat.incomingFishCount === 0 && (
-                <span className="text-white/70 font-mono tabular-nums">
-                  Next meteor in {combat.throwCooldownSec.toFixed(1)}s
-                </span>
-              )}
-              {combat.monsterPhase === 'spawning' && (
-                <span className="text-teal-300">Surfacing...</span>
-              )}
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.14em] text-white/60 mb-1.5">Sea State</div>
+              <div className="grid grid-cols-3 gap-1">
+                {SEA_OPTIONS.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => props.onSeaStateChange(id)}
+                    className={`py-1.5 rounded text-xs font-medium cursor-pointer transition-colors ${
+                      seaState === id
+                        ? 'bg-[#f4d498] text-[#0a2239]'
+                        : 'bg-white/10 text-white/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {SEA_PRESETS[id].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.14em] text-white/60 mb-1.5">Weather</div>
+              <div className="flex flex-wrap gap-1">
+                {WEATHER_OPTIONS.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => props.onWeatherModeChange(id)}
+                    className={`px-2 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
+                      weatherMode === id
+                        ? 'bg-[#f4d498] text-[#0a2239]'
+                        : 'bg-white/10 text-white/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {id === 'auto' ? 'Auto' : WEATHER_PRESETS[id].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.14em] text-white/60 mb-1.5">Sky Time</div>
+              <div className="grid grid-cols-4 gap-1">
+                {TIME_OPTIONS.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => props.onTimeOfDayChange(id)}
+                    className={`py-1.5 rounded text-xs font-medium cursor-pointer transition-colors ${
+                      timeOfDay === id
+                        ? 'bg-[#f4d498] text-[#0a2239]'
+                        : 'bg-white/10 text-white/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {ATMOSPHERE_PRESETS[id].label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
-
-        {/* Top-right compact utility square icon buttons + Monster Spawner toggle button */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="monster-spawner-btn"
-            aria-pressed={monsterActive}
-            title={monsterActive ? 'Click again to send the monster away' : 'Spawn the sea monster'}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              props.onToggleMonster();
-            }}
-            className={`h-10 px-3 rounded-md border text-xs font-semibold tracking-wide flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shadow-[0_4px_14px_rgba(0,0,0,0.3)] ${
-              monsterActive
-                ? 'bg-rose-600/90 hover:bg-rose-500 border-rose-300/60 text-white'
-                : 'bg-[rgba(7,22,38,0.78)] hover:bg-[rgba(24,48,74,0.92)] border-[#f4d498]/45 text-[#f4d498]'
-            }`}
-          >
-            <Skull className={`w-4 h-4 shrink-0 ${monsterActive ? 'animate-pulse' : ''}`} aria-hidden="true" />
-            <span>Monster Spawner</span>
-            {monsterActive && (
-              <span className="hidden md:inline text-[10px] font-normal text-rose-100/90 border-l border-white/25 pl-1.5">
-                Dismiss
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Sound ship horn"
-            title="Horn (Space)"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              props.onHorn();
-            }}
-            className="w-10 h-10 rounded-md bg-[rgba(7,22,38,0.68)] hover:bg-[rgba(12,34,58,0.86)] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <Wind className="w-4 h-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={muted ? 'Unmute ocean audio' : 'Mute ocean audio'}
-            title={muted ? 'Unmute (M)' : 'Mute (M)'}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              props.onToggleMute();
-            }}
-            className="w-10 h-10 rounded-md bg-[rgba(7,22,38,0.68)] hover:bg-[rgba(12,34,58,0.86)] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-4 h-4" aria-hidden="true" /> : <Volume2 className="w-4 h-4" aria-hidden="true" />}
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Reset boat position"
-            title="Reset Position (R)"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              props.onRestart();
-            }}
-            className="w-10 h-10 rounded-md bg-[rgba(7,22,38,0.68)] hover:bg-[rgba(12,34,58,0.86)] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={phase === 'paused' ? 'Resume voyage' : 'Pause voyage'}
-            title="Pause (P / Esc)"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              if (phase === 'paused') props.onResume();
-              else props.onPause();
-            }}
-            className="w-10 h-10 rounded-md bg-[rgba(7,22,38,0.68)] hover:bg-[rgba(12,34,58,0.86)] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
-          >
-            {phase === 'paused' ? <Play className="w-4 h-4" aria-hidden="true" /> : <Pause className="w-4 h-4" aria-hidden="true" />}
-          </button>
-        </div>
       </div>
 
       {/* Center action callout pill */}
-      {phase === 'playing' && combat && combat.calloutAlpha > 0.02 && combat.calloutText && (
+      {isPlayable && combat && combat.calloutAlpha > 0.02 && combat.calloutText && (
         <div
-          className="fixed top-28 sm:top-24 left-1/2 -translate-x-1/2 pointer-events-none z-20"
+          className={`fixed left-1/2 -translate-x-1/2 pointer-events-none z-20 max-w-[92vw] ${
+            monsterVisible ? 'top-48 xl:top-24' : 'top-32 xl:top-24'
+          }`}
           style={{ opacity: combat.calloutAlpha }}
           aria-live="assertive"
         >
@@ -597,45 +736,27 @@ export function MaritimeHud(props: MaritimeHudProps) {
         </div>
       )}
 
-      {/* Compact mobile monster bar */}
-      {phase === 'playing' && monsterVisible && combat && (
-        <div className="sm:hidden fixed top-24 left-1/2 -translate-x-1/2 pointer-events-none z-10 flex flex-col items-center bg-[rgba(7,22,38,0.82)] border border-rose-400/35 rounded-md px-3 py-1.5 min-w-[180px]">
-          <div className="w-full flex justify-between text-[10px] uppercase tracking-wider font-semibold text-sky-200">
-            <span>Ice Creature</span>
-            <span className="font-mono">{combat.monsterHp}/{combat.monsterMaxHp}</span>
-          </div>
-          <div className="w-full flex gap-1 mt-1">
-            {Array.from({ length: combat.monsterMaxHp }).map((_, idx) => (
-              <div
-                key={idx}
-                className={`flex-1 h-2 rounded-sm ${idx < combat.monsterHp ? 'bg-rose-500' : 'bg-white/15'}`}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Bottom area: compact mobile helm buttons (touch/narrow viewports) + collapsible control dock */}
-      <div className="flex flex-col items-center gap-2 pb-3 sm:pb-4 px-3">
-        {/* Subtle desktop combat quick-hint when monster active */}
-        {phase === 'playing' && monsterActive && (
-          <p className="hidden md:block text-[11px] text-white/90 tracking-wide hud-text-shadow px-2.5 py-0.5 rounded bg-[rgba(4,16,30,0.38)]">
+      {/* Bottom safe area: compact touch controls (coarse pointer or < 1024px) + combat hint */}
+      <div className="flex flex-col items-center gap-2 pb-[max(12px,env(safe-area-inset-bottom))] px-[max(8px,env(safe-area-inset-left))]">
+        {isPlayable && monsterActive && (
+          <p className="hidden lg:block text-[11px] text-white/90 tracking-wide hud-text-shadow px-2.5 py-0.5 rounded bg-[rgba(4,16,30,0.38)]">
             Aim &amp; Click / F Fire (30s reload) · A/D Turn to Dodge Meteor · Right-Drag Look
           </p>
         )}
 
-        {/* Touch-friendly helm controls visible only on narrow/touch screens */}
-        {phase === 'playing' && (
-          <div className="w-full flex justify-between items-end md:hidden px-1">
-            <div className="pointer-events-auto flex items-center gap-1.5">
+        {isPlayable && (
+          <div
+            className={`w-full justify-between items-end gap-1 ${isTouchDevice ? 'flex' : 'flex lg:hidden'}`}
+          >
+            <div className="pointer-events-auto flex items-center gap-1">
               <button
                 type="button"
                 aria-label="Steer left"
                 {...bindHold('left')}
-                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors ${
+                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors shrink-0 ${
                   touchState.left
                     ? 'bg-[#f4d498] text-[#0a2239] border-[#f4d498]'
-                    : 'bg-[rgba(7,22,38,0.72)] text-white border-white/20'
+                    : 'bg-[rgba(7,22,38,0.76)] text-white border-white/20'
                 }`}
               >
                 L
@@ -644,16 +765,28 @@ export function MaritimeHud(props: MaritimeHudProps) {
                 type="button"
                 aria-label="Steer right"
                 {...bindHold('right')}
-                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors ${
+                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors shrink-0 ${
                   touchState.right
                     ? 'bg-[#f4d498] text-[#0a2239] border-[#f4d498]'
-                    : 'bg-[rgba(7,22,38,0.72)] text-white border-white/20'
+                    : 'bg-[rgba(7,22,38,0.76)] text-white border-white/20'
                 }`}
               >
                 R
               </button>
+              <button
+                type="button"
+                aria-label="Sound horn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  props.onHorn();
+                }}
+                className="w-11 h-11 rounded-md border bg-[rgba(7,22,38,0.76)] text-[#f4d498] border-white/20 flex items-center justify-center shrink-0"
+              >
+                <Wind className="w-4 h-4" aria-hidden="true" />
+              </button>
             </div>
-            <div className="pointer-events-auto flex items-center gap-1.5">
+
+            <div className="pointer-events-auto flex items-center gap-1">
               {monsterActive && (
                 <button
                   type="button"
@@ -663,10 +796,10 @@ export function MaritimeHud(props: MaritimeHudProps) {
                     e.preventDefault();
                     props.onFireShot();
                   }}
-                  className={`px-3 h-11 rounded-md border text-xs font-bold tracking-wider transition-colors ${
+                  className={`min-w-[44px] px-2 h-11 rounded-md border text-[11px] font-bold tracking-wide transition-colors shrink-0 ${
                     combat && combat.ammo > 0
                       ? 'bg-emerald-500 text-[#052018] border-emerald-300'
-                      : 'bg-[rgba(7,22,38,0.68)] text-amber-300 border-amber-400/35'
+                      : 'bg-[rgba(7,22,38,0.72)] text-amber-300 border-amber-400/35'
                   }`}
                 >
                   {combat && combat.ammo > 0 ? 'FIRE' : `${Math.ceil(combat?.reloadRemainingSec ?? 0)}s`}
@@ -674,12 +807,24 @@ export function MaritimeHud(props: MaritimeHudProps) {
               )}
               <button
                 type="button"
+                aria-label="Boost speed"
+                {...bindHold('boost')}
+                className={`w-11 h-11 rounded-md border flex items-center justify-center transition-colors shrink-0 ${
+                  touchState.boost
+                    ? 'bg-amber-400 text-[#1b1405] border-amber-200'
+                    : 'bg-[rgba(7,22,38,0.76)] text-amber-300 border-white/20'
+                }`}
+              >
+                <Zap className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
                 aria-label="Reverse throttle"
                 {...bindHold('rev')}
-                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors ${
+                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors shrink-0 ${
                   touchState.rev
                     ? 'bg-[#f4d498] text-[#0a2239] border-[#f4d498]'
-                    : 'bg-[rgba(7,22,38,0.72)] text-white border-white/20'
+                    : 'bg-[rgba(7,22,38,0.76)] text-white border-white/20'
                 }`}
               >
                 Rev
@@ -688,10 +833,10 @@ export function MaritimeHud(props: MaritimeHudProps) {
                 type="button"
                 aria-label="Forward throttle"
                 {...bindHold('fwd')}
-                className={`w-13 h-11 rounded-md border text-xs font-semibold transition-colors ${
+                className={`w-11 h-11 rounded-md border text-xs font-semibold transition-colors shrink-0 ${
                   touchState.fwd
                     ? 'bg-[#f4d498] text-[#0a2239] border-[#f4d498]'
-                    : 'bg-[rgba(7,22,38,0.72)] text-white border-white/20'
+                    : 'bg-[rgba(7,22,38,0.76)] text-white border-white/20'
                 }`}
               >
                 Go
@@ -699,138 +844,10 @@ export function MaritimeHud(props: MaritimeHudProps) {
             </div>
           </div>
         )}
-
-        {/* Unified collapsible bottom control dock (zero side-panel clutter, no backdrop-filter) */}
-        <div className="pointer-events-auto flex flex-col items-center max-w-[96vw]">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-expanded={dockOpen}
-            aria-label={dockOpen ? 'Hide controls dock' : 'Show controls dock'}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              props.onToggleDock();
-            }}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[rgba(7,22,38,0.78)] hover:bg-[rgba(12,34,58,0.9)] border border-b-0 border-white/15 text-[11px] font-medium text-white/85 tracking-wide cursor-pointer whitespace-nowrap"
-          >
-            {dockOpen ? <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" /> : <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />}
-            <span>{dockOpen ? 'Hide Controls' : 'Controls'}</span>
-          </button>
-
-          {dockOpen && (
-            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 px-3 sm:px-5 py-2.5 rounded-md bg-[rgba(7,22,38,0.84)] border border-white/15 shadow-[0_8px_30px_rgba(0,0,0,0.38)]">
-              {/* Camera segmented control */}
-              <div className="flex items-center gap-1" role="group" aria-label="Camera angle">
-                <span className="text-[10px] uppercase tracking-[0.14em] text-white/60 mr-0.5 hidden lg:inline">
-                  View
-                </span>
-                {CAMERA_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      props.onCameraModeChange(opt.id);
-                    }}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      cameraMode === opt.id
-                        ? 'bg-[#f4d498] text-[#0a2239]'
-                        : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="hidden md:block w-px h-5 bg-white/15" aria-hidden="true" />
-
-              {/* Sea State segmented control */}
-              <div className="flex items-center gap-1" role="group" aria-label="Sea state">
-                <span className="text-[10px] uppercase tracking-[0.14em] text-white/60 mr-0.5 hidden lg:inline">
-                  Sea
-                </span>
-                {SEA_OPTIONS.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      props.onSeaStateChange(id);
-                    }}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      seaState === id
-                        ? 'bg-[#f4d498] text-[#0a2239]'
-                        : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {SEA_PRESETS[id].label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="hidden md:block w-px h-5 bg-white/15" aria-hidden="true" />
-
-              {/* Dynamic Weather segmented control */}
-              <div className="flex items-center gap-1" role="group" aria-label="Weather condition">
-                <span className="text-[10px] uppercase tracking-[0.14em] text-white/60 mr-0.5 hidden lg:inline">
-                  Weather
-                </span>
-                {WEATHER_OPTIONS.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      props.onWeatherModeChange(id);
-                    }}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      weatherMode === id
-                        ? 'bg-[#f4d498] text-[#0a2239]'
-                        : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {id === 'auto' ? 'Auto' : WEATHER_PRESETS[id].label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="hidden md:block w-px h-5 bg-white/15" aria-hidden="true" />
-
-              {/* Time of Day segmented control */}
-              <div className="flex items-center gap-1" role="group" aria-label="Time of day">
-                <span className="text-[10px] uppercase tracking-[0.14em] text-white/60 mr-0.5 hidden lg:inline">
-                  Sky
-                </span>
-                {TIME_OPTIONS.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      props.onTimeOfDayChange(id);
-                    }}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      timeOfDay === id
-                        ? 'bg-[#f4d498] text-[#0a2239]'
-                        : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {ATMOSPHERE_PRESETS[id].label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* Hull Breached / Boat Sunk Modal Card */}
-      {phase === 'playing' && combat?.boatSunk && (
+      {/* Hull Breached / Game Over Modal Card */}
+      {gameState === 'gameover' && (
         <div
           className="fixed inset-0 pointer-events-auto flex items-center justify-center bg-[rgba(24,6,10,0.62)] p-4 z-30"
           role="dialog"
@@ -869,7 +886,7 @@ export function MaritimeHud(props: MaritimeHudProps) {
       )}
 
       {/* Pause Modal Card */}
-      {phase === 'paused' && (
+      {gameState === 'paused' && (
         <div
           className="fixed inset-0 pointer-events-auto flex items-center justify-center bg-[rgba(4,14,26,0.56)] p-4 z-30"
           role="dialog"

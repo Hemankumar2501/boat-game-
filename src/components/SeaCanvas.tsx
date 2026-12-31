@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { OceanCanvas2D } from './OceanCanvas2D';
+import { playCombatEventsAudio } from '../audio/combatAudioBridge';
 import {
   ATMOSPHERE_PRESETS,
   computeSunDirection,
@@ -13,6 +13,10 @@ import {
   createInitialBoatState,
   stepBoatPhysics,
 } from '../game/boatPhysics';
+import { advanceFixedStep, createFixedStepClock, resetFixedStepClock } from '../game/core/fixedStep';
+import { sampleHeldControls, type InputRouter } from '../game/core/inputRouter';
+import { createPerfMonitor, type PerfSnapshot } from '../game/core/perfMonitor';
+import { isPlayableState, type GameState } from '../game/core/stateMachine';
 import {
   buildCombatHudSnapshot,
   createInitialCombatState,
@@ -23,7 +27,6 @@ import {
   resetCombatState,
   stepMonsterCombat,
   toggleMonsterSpawner,
-  type CombatEvent,
 } from '../game/monsterCombat';
 import { loadIceCreatureModel } from '../game/iceCreatureLoader';
 import { createBoatCannon, createMonsterVisualSystem } from '../game/monsterModel';
@@ -43,12 +46,16 @@ import {
   SEA_PRESETS,
   type BoatInput,
   type CameraMode,
-  type GamePhase,
   type HudSnapshot,
   type SeaState,
   type TimeOfDay,
   type WeatherMode,
 } from '../game/types';
+
+// Lazy-loaded so WebGL browsers never pull the 2D fallback renderer into the main chunk
+const OceanCanvas2D = lazy(() =>
+  import('./OceanCanvas2D').then((m) => ({ default: m.OceanCanvas2D })),
+);
 
 export interface SeaCanvasHandle {
   triggerHorn: () => void;
@@ -56,26 +63,23 @@ export interface SeaCanvasHandle {
   toggleMonster: () => void;
   fireShot: () => void;
   repairBoat: () => void;
-  setTouchInput: (throttle: number, steer: number, boost: boolean) => void;
+  resetOrbit: () => void;
+  unlockAudio: () => void;
 }
 
-interface SeaCanvasProps {
-  phase: GamePhase;
+export interface SeaCanvasProps {
+  gameState: GameState;
   seaState: SeaState;
   timeOfDay: TimeOfDay;
   weatherMode: WeatherMode;
   cameraMode: CameraMode;
   muted: boolean;
+  inputRouterRef: React.MutableRefObject<InputRouter | null>;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onAimLockChange?: (locked: boolean) => void;
+  onCombatStateChange?: (monsterActive: boolean, boatSunk: boolean) => void;
+  onPerfUpdate?: (snapshot: PerfSnapshot) => void;
   onSceneReady?: () => void;
-  onStartRequest: () => void;
-  onTogglePause: () => void;
-  onCycleCamera: () => void;
-  onCycleTime: () => void;
-  onCycleWeather: () => void;
-  onToggleMute: () => void;
-  onToggleDock: () => void;
   handleRef: React.MutableRefObject<SeaCanvasHandle | null>;
 }
 
@@ -119,11 +123,9 @@ function probeWebGL(): { available: boolean; isSoftware: boolean } {
 export function SeaCanvas(props: SeaCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [useFallback2D, setUseFallback2D] = useState(false);
-  const [shipLoadPct, setShipLoadPct] = useState<number | null>(0);
-  const [shipLoadError, setShipLoadError] = useState<string | null>(null);
 
   // Store changing props in refs so WebGLRenderer mounts once and never tears down
-  const phaseRef = useRef(props.phase);
+  const stateRef = useRef<GameState>(props.gameState);
   const seaStateRef = useRef(props.seaState);
   const timeOfDayRef = useRef(props.timeOfDay);
   const weatherModeRef = useRef(props.weatherMode);
@@ -133,25 +135,14 @@ export function SeaCanvas(props: SeaCanvasProps) {
   const callbacksRef = useRef({
     onHudUpdate: props.onHudUpdate,
     onAimLockChange: props.onAimLockChange,
+    onCombatStateChange: props.onCombatStateChange,
+    onPerfUpdate: props.onPerfUpdate,
     onSceneReady: props.onSceneReady,
-    onStartRequest: props.onStartRequest,
-    onTogglePause: props.onTogglePause,
-    onCycleCamera: props.onCycleCamera,
-    onCycleTime: props.onCycleTime,
-    onCycleWeather: props.onCycleWeather,
-    onToggleMute: props.onToggleMute,
-    onToggleDock: props.onToggleDock,
   });
 
   useEffect(() => {
-    phaseRef.current = props.phase;
-    if (props.phase !== 'playing') {
-      keysRef.current.clear();
-      touchInputRef.current.throttle = 0;
-      touchInputRef.current.steer = 0;
-      touchInputRef.current.boost = false;
-    }
-  }, [props.phase]);
+    stateRef.current = props.gameState;
+  }, [props.gameState]);
 
   useEffect(() => {
     seaStateRef.current = props.seaState;
@@ -177,19 +168,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
     callbacksRef.current = {
       onHudUpdate: props.onHudUpdate,
       onAimLockChange: props.onAimLockChange,
+      onCombatStateChange: props.onCombatStateChange,
+      onPerfUpdate: props.onPerfUpdate,
       onSceneReady: props.onSceneReady,
-      onStartRequest: props.onStartRequest,
-      onTogglePause: props.onTogglePause,
-      onCycleCamera: props.onCycleCamera,
-      onCycleTime: props.onCycleTime,
-      onCycleWeather: props.onCycleWeather,
-      onToggleMute: props.onToggleMute,
-      onToggleDock: props.onToggleDock,
     };
   });
-
-  const keysRef = useRef<Set<string>>(new Set());
-  const touchInputRef = useRef<BoatInput>({ throttle: 0, steer: 0, boost: false });
 
   useEffect(() => {
     if (useFallback2D) return;
@@ -338,11 +321,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       notifyReadyIfDone();
     }, 15000);
 
-    setShipLoadPct(0);
-    setShipLoadError(null);
-    loadVocShipModel(maxAniso, isSoftwareGl, (pct) => {
-      if (!disposed) setShipLoadPct(pct);
-    })
+    loadVocShipModel(maxAniso, isSoftwareGl)
       .then((rig) => {
         if (disposed) {
           rig.dispose();
@@ -355,15 +334,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
         cannon.root.scale.setScalar(VOC_SHIP_CONFIG.cannonScale);
         vocHullScale = VOC_SHIP_CONFIG.hullSprayScale;
         ocean.material.uniforms.uHullScale.value = vocHullScale;
-        setShipLoadPct(null);
+        rig.setHelmSightlineFade(isPlayableState(stateRef.current) && cameraModeRef.current === 'helm');
         shipLoadDone = true;
         notifyReadyIfDone();
       })
       .catch((err) => {
         console.error('[VOC Ship] Failed to load model:', err);
         if (!disposed) {
-          setShipLoadPct(null);
-          setShipLoadError('Could not load Dutch VOC ship GLB; using default launch.');
           shipLoadDone = true;
           notifyReadyIfDone();
         }
@@ -428,6 +405,12 @@ export function SeaCanvas(props: SeaCanvasProps) {
     let aimHoveredMonster = false;
     let lastReportedLock = false;
     let hasMovedPointer = false;
+    // Fixed 60 Hz clock & rolling FPS monitor
+    const clock = createFixedStepClock();
+    const perfMonitor = createPerfMonitor(450);
+    const gpuLabel = isSoftwareGl ? 'WebGL (SW)' : 'WebGL';
+    let lastCombatActive = false;
+    let lastBoatSunk = false;
     let simTime = 0;
     let orbitYaw = 0.0;
     let orbitPitch = 0.0;
@@ -452,6 +435,15 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
     const liveInput: BoatInput = { throttle: 0, steer: 0, boost: false };
 
+    const syncCombatState = () => {
+      const mActive = combat.phase === 'spawning' || combat.phase === 'active';
+      if (mActive !== lastCombatActive || combat.boatSunk !== lastBoatSunk) {
+        lastCombatActive = mActive;
+        lastBoatSunk = combat.boatSunk;
+        callbacksRef.current.onCombatStateChange?.(mActive, combat.boatSunk);
+      }
+    };
+
     const pushHudNow = () => {
       const snap = computeHudSnapshot(
         boat,
@@ -463,25 +455,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       );
       snap.combat = buildCombatHudSnapshot(combat, boat);
       callbacksRef.current.onHudUpdate(snap);
-    };
-
-    const playCombatEventsAudio = (events: CombatEvent[]) => {
-      for (const ev of events) {
-        if (ev.type === 'monster_spawn') audio.playMonsterSpawn();
-        else if (ev.type === 'monster_despawn') audio.playMonsterDespawn();
-        else if (ev.type === 'monster_windup') audio.playMonsterWindup();
-        else if (ev.type === 'monster_throw') audio.playFishThrow();
-        else if (ev.type === 'fish_near') audio.playFishNear();
-        else if (ev.type === 'fish_splash') audio.playMeteorSplash();
-        else if (ev.type === 'fish_dodged') audio.playDodgeChime();
-        else if (ev.type === 'fish_hit_boat') audio.playBoatHit();
-        else if (ev.type === 'cannon_fire') audio.playCannonFire();
-        else if (ev.type === 'reload_complete') audio.playReloadReady();
-        else if (ev.type === 'monster_hit') audio.playMonsterHit();
-        else if (ev.type === 'shot_miss_splash') audio.playMeteorSplash();
-        else if (ev.type === 'monster_killed') audio.playMonsterDeath();
-        else if (ev.type === 'boat_sunk') audio.playBoatSunk();
-      }
+      syncCombatState();
     };
 
     const updateAimTarget = () => {
@@ -534,6 +508,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       const fresh = createInitialBoatState();
       Object.assign(boat, fresh);
       resetCombatState(combat, true);
+      resetFixedStepClock(clock);
       spray.reset();
       orbitYaw = 0;
       orbitPitch = 0;
@@ -543,11 +518,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const toggleMonster = () => {
       audio.unlock();
       ensureIceCreatureLoaded();
-      if (phaseRef.current === 'title') {
-        callbacksRef.current.onStartRequest();
-      }
       toggleMonsterSpawner(combat, boat, simTime, curAmp, curWaveSpd);
-      playCombatEventsAudio(combat.events);
+      playCombatEventsAudio(audio, combat.events);
       monsterVisuals.update(
         combat,
         combat.events,
@@ -565,7 +537,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
     };
 
     const fireShot = () => {
-      if (phaseRef.current !== 'playing') return;
+      if (!isPlayableState(stateRef.current)) return;
       audio.unlock();
       updateAimTarget();
       cannon.getMuzzleWorldPos(_muzzleWorldPos);
@@ -579,7 +551,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
         aimWorldTarget.z,
       );
       if (fired) {
-        playCombatEventsAudio(combat.events);
+        playCombatEventsAudio(audio, combat.events);
         monsterVisuals.update(
           combat,
           combat.events,
@@ -609,89 +581,14 @@ export function SeaCanvas(props: SeaCanvasProps) {
       toggleMonster,
       fireShot,
       repairBoat,
-      setTouchInput: (throttle: number, steer: number, boost: boolean) => {
-        touchInputRef.current.throttle = throttle;
-        touchInputRef.current.steer = steer;
-        touchInputRef.current.boost = boost;
-        audio.unlock();
+      resetOrbit: () => {
+        orbitYaw = 0;
+        orbitPitch = 0;
       },
+      unlockAudio: () => audio.unlock(),
     };
 
-    // Keyboard input handlers on window
-    const onKeyDown = (e: KeyboardEvent) => {
-      const code = e.code;
-      const phase = phaseRef.current;
-
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
-        e.preventDefault();
-      }
-
-      if (phase === 'title') {
-        if (code === 'Enter' || code === 'Space') {
-          audio.unlock();
-          callbacksRef.current.onStartRequest();
-        }
-        return;
-      }
-
-      if (!e.repeat) {
-        if (code === 'Escape' || code === 'KeyP') {
-          callbacksRef.current.onTogglePause();
-          return;
-        }
-        if (code === 'KeyM') {
-          callbacksRef.current.onToggleMute();
-          return;
-        }
-        if (code === 'KeyH') {
-          callbacksRef.current.onToggleDock();
-          return;
-        }
-        if (code === 'KeyC' && phase === 'playing') {
-          callbacksRef.current.onCycleCamera();
-          orbitYaw = 0;
-          orbitPitch = 0;
-          return;
-        }
-        if (code === 'KeyV' && phase === 'playing') {
-          callbacksRef.current.onCycleTime();
-          return;
-        }
-        if (code === 'KeyG' && phase === 'playing') {
-          callbacksRef.current.onCycleWeather();
-          return;
-        }
-        if (code === 'Space' && phase === 'playing') {
-          triggerHorn();
-          return;
-        }
-        if (code === 'KeyR' && phase === 'playing') {
-          resetBoat();
-          return;
-        }
-        if (code === 'KeyF' && phase === 'playing') {
-          fireShot();
-          return;
-        }
-      }
-
-      keysRef.current.add(code);
-      if (phase === 'playing') audio.unlock();
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      keysRef.current.delete(e.code);
-    };
-
-    const clearInputs = () => {
-      keysRef.current.clear();
-      touchInputRef.current.throttle = 0;
-      touchInputRef.current.steer = 0;
-      touchInputRef.current.boost = false;
-      isDragging = false;
-    };
-
-    // Gentle canvas drag camera look-around + combat aim & shoot
+    // Pointer look-around + combat aim & shoot (keyboard handled exclusively by App inputRouter)
     const updatePointerNdc = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
@@ -704,7 +601,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       audio.unlock();
       updatePointerNdc(e);
       const monsterFight =
-        phaseRef.current === 'playing' &&
+        isPlayableState(stateRef.current) &&
         (combat.phase === 'active' || combat.phase === 'spawning');
 
       if (monsterFight && e.button === 0 && e.pointerType === 'mouse') {
@@ -733,6 +630,10 @@ export function SeaCanvas(props: SeaCanvasProps) {
       isDragging = false;
     };
 
+    const onBlurDrag = () => {
+      isDragging = false;
+    };
+
     const onContextMenu = (e: MouseEvent) => {
       if (combat.phase === 'active' || combat.phase === 'spawning') {
         e.preventDefault();
@@ -747,10 +648,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       renderer.setSize(w, h);
     };
 
-    window.addEventListener('keydown', onKeyDown, { passive: false });
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', clearInputs);
-    document.addEventListener('visibilitychange', clearInputs);
+    window.addEventListener('blur', onBlurDrag);
     window.addEventListener('resize', onResize);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('contextmenu', onContextMenu);
@@ -802,66 +700,106 @@ export function SeaCanvas(props: SeaCanvasProps) {
       lastNow = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-      const phase = phaseRef.current;
-      const isPaused = phase === 'paused';
+      const curState = stateRef.current;
+      const isPaused = curState === 'paused' || curState === 'port';
+      const isPlayable = isPlayableState(curState);
       const atmo = ATMOSPHERE_PRESETS[timeOfDayRef.current];
       const seaPreset = SEA_PRESETS[seaStateRef.current];
 
       if (weather.mode !== weatherModeRef.current) {
         setWeatherMode(weather, weatherModeRef.current);
       }
-      const weatherEffects = stepWeatherState(weather, isPaused ? 0 : dt);
-      if (weather.thunderPending > 0 && !isPaused) {
-        audio.playThunder(weather.thunderPending);
-      }
 
       audio.setMuted(mutedRef.current);
 
-      // Combine manual Sea State preset with dynamic Weather multipliers
-      const dampSea = 2.0;
-      curAmp = THREE.MathUtils.damp(curAmp, seaPreset.amplitudeScale * weather.waveAmpBonus, dampSea, dt);
-      curSteep = THREE.MathUtils.damp(curSteep, seaPreset.steepnessScale * weather.waveSteepBonus, dampSea, dt);
-      curWaveSpd = THREE.MathUtils.damp(curWaveSpd, seaPreset.speedScale * weather.waveSpeedBonus, dampSea, dt);
-      curFoamBias = THREE.MathUtils.damp(
-        curFoamBias,
-        Math.max(0.22, seaPreset.foamBias + weather.foamBiasOffset),
-        dampSea,
-        dt,
-      );
-
-      const activeSeaPreset = {
-        ...seaPreset,
-        amplitudeScale: curAmp,
-        steepnessScale: curSteep,
-        speedScale: curWaveSpd,
-        foamBias: curFoamBias,
-      };
-
+      const router = props.inputRouterRef.current;
       if (!isPaused) {
-        simTime += dt;
+        // Fixed 60 Hz simulation accumulator for deterministic boat buoyancy & combat
+        let weatherEffects = stepWeatherState(weather, 0);
+        advanceFixedStep(clock, rawDt, (fixedDt, fixedTime) => {
+          simTime = fixedTime;
+          weatherEffects = stepWeatherState(weather, fixedDt);
+          if (weather.thunderPending > 0) {
+            audio.playThunder(weather.thunderPending);
+          }
 
-        // Read unified keyboard + touch input
-        if (phase === 'playing') {
-          const keys = keysRef.current;
-          const kbThrottle =
-            (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
-            (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-          const kbSteer =
-            (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
-            (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-          const kbBoost = keys.has('ShiftLeft') || keys.has('ShiftRight');
+          curAmp = THREE.MathUtils.damp(curAmp, seaPreset.amplitudeScale * weather.waveAmpBonus, 2.0, fixedDt);
+          curSteep = THREE.MathUtils.damp(curSteep, seaPreset.steepnessScale * weather.waveSteepBonus, 2.0, fixedDt);
+          curWaveSpd = THREE.MathUtils.damp(curWaveSpd, seaPreset.speedScale * weather.waveSpeedBonus, 2.0, fixedDt);
+          curFoamBias = THREE.MathUtils.damp(
+            curFoamBias,
+            Math.max(0.32, seaPreset.foamBias + weather.foamBiasOffset),
+            2.0,
+            fixedDt,
+          );
 
-          liveInput.throttle = Math.max(-1, Math.min(1, kbThrottle + touchInputRef.current.throttle));
-          liveInput.steer = Math.max(-1, Math.min(1, kbSteer + touchInputRef.current.steer));
-          liveInput.boost = kbBoost || touchInputRef.current.boost;
-        } else {
-          // Gentle serene idling bob on title screen
-          liveInput.throttle = 0.0;
-          liveInput.steer = 0.0;
-          liveInput.boost = false;
-        }
+          const stepSeaPreset = {
+            ...seaPreset,
+            amplitudeScale: curAmp,
+            steepnessScale: curSteep,
+            speedScale: curWaveSpd,
+            foamBias: curFoamBias,
+          };
 
-        stepBoatPhysics(boat, liveInput, simTime, dt, activeSeaPreset, weatherEffects);
+          if (router) {
+            sampleHeldControls(router.keys, router.touch, curState, liveInput);
+          } else {
+            liveInput.throttle = 0;
+            liveInput.steer = 0;
+            liveInput.boost = false;
+          }
+
+          stepBoatPhysics(boat, liveInput, simTime, fixedDt, stepSeaPreset, weatherEffects);
+
+          if (combat.phase !== 'inactive') {
+            monsterVisuals.getMouthWorldPos(_mouthWorldOut);
+            combat.mouthWorldPos = {
+              x: _mouthWorldOut.x,
+              y: _mouthWorldOut.y,
+              z: _mouthWorldOut.z,
+            };
+          } else {
+            combat.mouthWorldPos = null;
+          }
+
+          const combatEvents = stepMonsterCombat(combat, boat, simTime, fixedDt, curAmp, curWaveSpd);
+          if (combatEvents.length > 0) {
+            playCombatEventsAudio(audio, combatEvents);
+            monsterVisuals.update(
+              combat,
+              combatEvents,
+              boat.x,
+              boat.y,
+              boat.z,
+              simTime,
+              fixedDt,
+              curAmp,
+              curWaveSpd,
+              aimHoveredMonster,
+            );
+            if (
+              combatEvents.some(
+                (ev) =>
+                  ev.type === 'monster_hit' ||
+                  ev.type === 'monster_killed' ||
+                  ev.type === 'fish_hit_boat' ||
+                  ev.type === 'fish_dodged' ||
+                  ev.type === 'reload_complete' ||
+                  ev.type === 'boat_sunk',
+              )
+            ) {
+              hudAccum = 0.2;
+            }
+          }
+        });
+
+        const activeSeaPreset = {
+          ...seaPreset,
+          amplitudeScale: curAmp,
+          steepnessScale: curSteep,
+          speedScale: curWaveSpd,
+          foamBias: curFoamBias,
+        };
 
         // Update articulated vessel transform (Dutch VOC Ship once loaded, else launch placeholder)
         boatRoot.position.set(boat.x, boat.y, boat.z);
@@ -881,38 +819,6 @@ export function SeaCanvas(props: SeaCanvasProps) {
           }
         }
 
-        // Feed exact live 3D Ice Creature mouth coordinates so meteors blast directly from its jaws!
-        if (combat.phase !== 'inactive') {
-          monsterVisuals.getMouthWorldPos(_mouthWorldOut);
-          combat.mouthWorldPos = {
-            x: _mouthWorldOut.x,
-            y: _mouthWorldOut.y,
-            z: _mouthWorldOut.z,
-          };
-        } else {
-          combat.mouthWorldPos = null;
-        }
-
-        // Step sea monster combat AI, mouth-blown ice meteors, cannon shots, 30s reload & dodge regen
-        const combatEvents = stepMonsterCombat(combat, boat, simTime, dt, curAmp, curWaveSpd);
-        if (combatEvents.length > 0) {
-          playCombatEventsAudio(combatEvents);
-          // Flush immediately on major hits/kills/dodges so UI pips feel instant
-          if (
-            combatEvents.some(
-              (ev) =>
-                ev.type === 'monster_hit' ||
-                ev.type === 'monster_killed' ||
-                ev.type === 'fish_hit_boat' ||
-                ev.type === 'fish_dodged' ||
-                ev.type === 'reload_complete' ||
-                ev.type === 'boat_sunk',
-            )
-          ) {
-            hudAccum = 0.2;
-          }
-        }
-
         // Update aim raycast & 3D bow cannon turret
         updateAimTarget();
         if (aimHoveredMonster !== lastReportedLock) {
@@ -927,9 +833,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
           combat.ammo > 0 ? 1 : 1 - combat.reloadTimer / MONSTER_CONSTANTS.reloadDuration;
         cannon.update(combat.ammo, reloadProgress, combat.cannonRecoil, showCannon, simTime);
 
+        // Keep VFX particles & animations running smoothly even on frames with no combat events
+        combat.events.length = 0;
         monsterVisuals.update(
           combat,
-          combatEvents,
+          combat.events,
           boat.x,
           boat.y,
           boat.z,
@@ -982,8 +890,9 @@ export function SeaCanvas(props: SeaCanvasProps) {
           weatherEffects.rainIntensity,
           weatherEffects.windSpeedKnots,
         );
+        syncCombatState();
       } else {
-        audio.update(simTime, 0, 0, curAmp, 0, true, weatherEffects.rainIntensity, weatherEffects.windSpeedKnots);
+        audio.update(simTime, 0, 0, curAmp, 0, true, weather.rainIntensity, weather.windSpeedKnots);
       }
 
       // Smoothly transition atmosphere (Time of Day + Dynamic Weather overcast/fog/lightning)
@@ -1086,8 +995,23 @@ export function SeaCanvas(props: SeaCanvasProps) {
       ocean.material.uniforms.uShallowColor.value.lerp(_tmpWeatherColor, 1 - Math.exp(-dampAtmo * dt));
       applyColorDamp(ocean.material.uniforms.uScatterColor.value, atmo.waterScatterColor, dampAtmo, dt);
       applyColorDamp(ocean.material.uniforms.uFoamColor.value, atmo.waterFoamColor, dampAtmo, dt);
+      const isNightSky = timeOfDayRef.current === 'night';
+      const foamBaseLight = isNightSky ? 0.36 : timeOfDayRef.current === 'sunset' ? 0.78 : 0.96;
+      const foamStormDim = 1 - stormMix * 0.44 - fogMix * 0.14;
+      const foamTargetLight = Math.min(1.05, Math.max(0.24, foamBaseLight * foamStormDim + weather.lightningFlash * 0.48));
+      ocean.material.uniforms.uFoamLightScale.value = THREE.MathUtils.damp(
+        ocean.material.uniforms.uFoamLightScale.value,
+        foamTargetLight,
+        dampAtmo,
+        dt,
+      );
       ocean.material.uniforms.uFogColor.value.copy(fog.color);
       ocean.material.uniforms.uFogDensity.value = curFogDensity;
+
+      // Fade blocking sails & rigging to 15% opacity in Helm view for clear forward combat sightlines
+      if (vocShip) {
+        vocShip.setHelmSightlineFade(isPlayable && cameraModeRef.current === 'helm');
+      }
 
       // Boat lights brighten automatically in sunset, night, dense fog & rainstorms
       boatModel.lanternLight.intensity = curBoatLight * 4.5;
@@ -1103,16 +1027,16 @@ export function SeaCanvas(props: SeaCanvasProps) {
       }
 
       // Gently re-center manual drag offset when user releases mouse during active cruising
-      if (!isDragging && phase === 'playing' && cameraModeRef.current !== 'helm') {
+      if (!isDragging && isPlayable && cameraModeRef.current !== 'helm') {
         orbitYaw = THREE.MathUtils.damp(orbitYaw, 0, 1.35, dt);
         orbitPitch = THREE.MathUtils.damp(orbitPitch, 0, 1.35, dt);
       }
 
-      // Compute camera choreography based on phase, CameraMode & vessel scale
+      // Compute camera choreography based on state, CameraMode & vessel scale
       const isVoc = vocShip !== null;
       const isPortrait = camera.aspect < 0.85;
       let targetFov = isPortrait ? 60 : 52;
-      if (phase === 'title') {
+      if (curState === 'title') {
         lastTitleOrbitAngle += dt * 0.085;
         const radius = isVoc ? (isPortrait ? 27.5 : 23.8) : (isPortrait ? 14.5 : 12.6);
         const titleElev = isVoc ? 7.6 : 4.3;
@@ -1150,7 +1074,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
               boat.z + _localCamOffset.z,
             );
             _localLookOffset
-              .set(Math.sin(-orbitYaw) * 16, 2.7 - orbitPitch * 6.0, -14.0)
+              .set(
+                VOC_SHIP_CONFIG.helmLookPos.x + Math.sin(-orbitYaw) * 18,
+                VOC_SHIP_CONFIG.helmLookPos.y - orbitPitch * 6.0,
+                VOC_SHIP_CONFIG.helmLookPos.z,
+              )
               .applyEuler(boatRoot.rotation);
           } else {
             _localCamOffset.set(0.32, 1.88, 0.56).applyEuler(boatRoot.rotation);
@@ -1203,7 +1131,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
         _currentLookAt.copy(_desiredLookAt);
         camInitialized = true;
       } else {
-        const camLambda = phase === 'playing' && cameraModeRef.current === 'helm' ? 18 : 6.2;
+        const camLambda = isPlayable && cameraModeRef.current === 'helm' ? 18 : 6.2;
         const t = 1 - Math.exp(-camLambda * dt);
         _currentCamPos.lerp(_desiredCamPos, t);
         _currentLookAt.lerp(_desiredLookAt, t);
@@ -1223,15 +1151,22 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
       renderer.render(scene, camera);
 
+      if (
+        callbacksRef.current.onPerfUpdate &&
+        perfMonitor.recordFrame(rawDt * 1000, renderer.info.render.calls, renderer.info.render.triangles, gpuLabel)
+      ) {
+        callbacksRef.current.onPerfUpdate({ ...perfMonitor.snapshot });
+      }
+
       // Throttled HUD updates (<= 10Hz) so React stays completely off the hot loop
       hudAccum += dt;
-      if (hudAccum >= 0.1 && phase === 'playing') {
+      if (hudAccum >= 0.1 && (isPlayable || curState === 'gameover')) {
         hudAccum = 0;
         const snap = computeHudSnapshot(
           boat,
           liveInput.boost,
-          weatherEffects.windSpeedKnots,
-          windAngleToDegrees(weatherEffects.windAngleRad),
+          weather.windSpeedKnots,
+          windAngleToDegrees(weather.windAngleRad),
           WEATHER_PRESETS[weather.activePreset].label,
           weather.visibilityMeters,
         );
@@ -1258,10 +1193,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', clearInputs);
-      document.removeEventListener('visibilitychange', clearInputs);
+      window.removeEventListener('blur', onBlurDrag);
       window.removeEventListener('resize', onResize);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
@@ -1288,26 +1220,12 @@ export function SeaCanvas(props: SeaCanvasProps) {
   }, [useFallback2D]);
 
   if (useFallback2D) {
-    return <OceanCanvas2D {...props} />;
+    return (
+      <Suspense fallback={null}>
+        <OceanCanvas2D {...props} />
+      </Suspense>
+    );
   }
 
-  return (
-    <>
-      <div ref={mountRef} className="fixed inset-0 w-full h-full overflow-hidden" />
-      {shipLoadPct !== null && (
-        <div
-          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[rgba(7,22,38,0.84)] border border-[#f4d498]/35 text-[11px] font-medium text-[#f4d498] tracking-wide shadow-[0_6px_18px_rgba(0,0,0,0.4)]"
-          aria-live="polite"
-        >
-          <span>Loading Dutch VOC Ship…</span>
-          <span className="font-mono tabular-nums text-white">{shipLoadPct}%</span>
-        </div>
-      )}
-      {shipLoadError && (
-        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3 py-1 rounded-md bg-amber-950/90 border border-amber-400/40 text-[11px] text-amber-100">
-          {shipLoadError}
-        </div>
-      )}
-    </>
-  );
+  return <div ref={mountRef} className="fixed inset-0 w-full h-full overflow-hidden" />;
 }

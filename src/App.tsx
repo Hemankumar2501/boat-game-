@@ -6,10 +6,18 @@ import { Component, useCallback, useEffect, useRef, useState, type ReactNode } f
 import { SeaCanvas, type SeaCanvasHandle } from './components/SeaCanvas';
 import { MaritimeHud } from './components/MaritimeHud';
 import { LoadingScreen } from './components/LoadingScreen';
+import { DevPanel } from './dev/DevPanel';
 import { preloadAllGameAssets, type AssetProgress } from './game/assetPreloader';
+import { createInputRouter, type InputAction, type InputRouter } from './game/core/inputRouter';
+import type { PerfSnapshot } from './game/core/perfMonitor';
+import {
+  createStateMachine,
+  transitionGameState,
+  type GameState,
+  type GameStateEvent,
+} from './game/core/stateMachine';
 import type {
   CameraMode,
-  GamePhase,
   HudSnapshot,
   SeaState,
   TimeOfDay,
@@ -65,43 +73,55 @@ const INITIAL_HUD: HudSnapshot = {
   isFogOrStorm: false,
 };
 
+const INITIAL_PERF: PerfSnapshot = {
+  fps: 0,
+  frameMs: 0,
+  minFps: 0,
+  drawCalls: 0,
+  triangles: 0,
+  rendererLabel: '--',
+};
+
 const CAMERA_ORDER: CameraMode[] = ['chase', 'helm', 'wake', 'high'];
 const TIME_ORDER: TimeOfDay[] = ['morning', 'noon', 'sunset', 'night'];
 const WEATHER_ORDER: WeatherMode[] = ['auto', 'clear', 'breezy', 'fog', 'storm'];
 
-function getInitialPhase(): GamePhase {
+function getQueryParam(key: string): string | null {
   try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') return 'playing';
+    return new URLSearchParams(window.location.search).get(key);
   } catch {
-    // ignore URL errors
+    return null;
   }
-  return 'title';
+}
+
+function getInitialGameState(): GameState {
+  return getQueryParam('autostart') === '1' ? 'sailing' : 'title';
 }
 
 function getInitialWeather(): WeatherMode {
-  try {
-    const w = new URLSearchParams(window.location.search).get('weather');
-    if (w && WEATHER_ORDER.includes(w as WeatherMode)) {
-      return w as WeatherMode;
-    }
-  } catch {
-    // ignore URL errors
+  const w = getQueryParam('weather');
+  if (w && WEATHER_ORDER.includes(w as WeatherMode)) {
+    return w as WeatherMode;
   }
   return 'auto';
 }
 
+function isDevModeEnabled(): boolean {
+  return getQueryParam('dev') === '1';
+}
+
 export default function App() {
-  const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
+  const smRef = useRef(createStateMachine(getInitialGameState()));
+  const [gameState, setGameState] = useState<GameState>(smRef.current.state);
+  const [devMode] = useState<boolean>(isDevModeEnabled);
   const [seaState, setSeaState] = useState<SeaState>('swell');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('morning');
   const [weatherMode, setWeatherMode] = useState<WeatherMode>(getInitialWeather);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [muted, setMuted] = useState(false);
-  const [dockOpen, setDockOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
-  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [perf, setPerf] = useState<PerfSnapshot>(INITIAL_PERF);
   const [aimLocked, setAimLocked] = useState(false);
   const [assetsReady, setAssetsReady] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
@@ -116,6 +136,20 @@ export default function App() {
   });
 
   const canvasHandleRef = useRef<SeaCanvasHandle | null>(null);
+  const inputRouterRef = useRef<InputRouter | null>(null);
+
+  const dispatchState = useCallback((event: GameStateEvent) => {
+    const next = transitionGameState(smRef.current, event);
+    setGameState(next);
+    if (next !== 'sailing' && next !== 'combat') {
+      inputRouterRef.current?.clear();
+    }
+    return next;
+  }, []);
+
+  useEffect(() => {
+    document.body.dataset.state = gameState;
+  }, [gameState]);
 
   useEffect(() => {
     let cancelled = false;
@@ -144,45 +178,54 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [sceneReady]);
 
-  useEffect(() => {
-    document.body.dataset.state = phase;
-  }, [phase]);
-
   const handleStart = useCallback(() => {
-    setPhase('playing');
+    dispatchState('START_VOYAGE');
+    canvasHandleRef.current?.unlockAudio();
     (document.activeElement as HTMLElement | null)?.blur?.();
-  }, []);
+  }, [dispatchState]);
 
   const handleTogglePause = useCallback(() => {
-    setPhase((prev) => (prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev));
-  }, []);
+    if (smRef.current.state === 'paused') {
+      dispatchState('RESUME');
+    } else {
+      dispatchState('PAUSE');
+    }
+  }, [dispatchState]);
 
   const handleResume = useCallback(() => {
-    setPhase('playing');
-  }, []);
+    dispatchState('RESUME');
+  }, [dispatchState]);
 
   const handlePause = useCallback(() => {
-    setPhase('paused');
-  }, []);
+    dispatchState('PAUSE');
+  }, [dispatchState]);
 
   const handleReturnTitle = useCallback(() => {
     canvasHandleRef.current?.resetBoat();
     setHud(INITIAL_HUD);
-    setPhase('title');
-  }, []);
+    setSettingsOpen(false);
+    dispatchState('RETURN_TITLE');
+  }, [dispatchState]);
 
   const handleRestart = useCallback(() => {
     canvasHandleRef.current?.resetBoat();
     setHud(INITIAL_HUD);
-  }, []);
+    if (smRef.current.state === 'gameover') {
+      dispatchState('EXIT_COMBAT');
+      dispatchState('REPAIR_AND_RETRY');
+    }
+  }, [dispatchState]);
 
   const handleHorn = useCallback(() => {
     canvasHandleRef.current?.triggerHorn();
   }, []);
 
   const handleToggleMonster = useCallback(() => {
+    if (smRef.current.state === 'title') {
+      dispatchState('START_VOYAGE');
+    }
     canvasHandleRef.current?.toggleMonster();
-  }, []);
+  }, [dispatchState]);
 
   const handleFireShot = useCallback(() => {
     canvasHandleRef.current?.fireShot();
@@ -190,10 +233,12 @@ export default function App() {
 
   const handleRepairBoat = useCallback(() => {
     canvasHandleRef.current?.repairBoat();
-  }, []);
+    dispatchState('REPAIR_AND_RETRY');
+  }, [dispatchState]);
 
   const handleCycleCamera = useCallback(() => {
     setCameraMode((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
+    canvasHandleRef.current?.resetOrbit();
   }, []);
 
   const handleCycleTime = useCallback(() => {
@@ -208,49 +253,143 @@ export default function App() {
     setMuted((prev) => !prev);
   }, []);
 
-  const handleToggleDock = useCallback(() => {
-    setDockOpen((prev) => !prev);
+  const handleToggleSettings = useCallback(() => {
+    setSettingsOpen((prev) => !prev);
   }, []);
 
   const handleTouchControl = useCallback((throttle: number, steer: number, boost: boolean) => {
-    canvasHandleRef.current?.setTouchInput(throttle, steer, boost);
+    inputRouterRef.current?.setTouch(throttle, steer, boost);
   }, []);
+
+  const handleCombatStateChange = useCallback(
+    (monsterActive: boolean, boatSunk: boolean) => {
+      if (boatSunk) {
+        dispatchState('PLAYER_SUNK');
+      } else if (monsterActive) {
+        dispatchState('ENTER_COMBAT');
+      } else {
+        dispatchState('EXIT_COMBAT');
+      }
+    },
+    [dispatchState],
+  );
+
+  // Mount the app's single global keyboard router
+  const actionHandlersRef = useRef({
+    handleStart,
+    handleTogglePause,
+    handleToggleMute,
+    handleToggleSettings,
+    handleCycleCamera,
+    handleCycleTime,
+    handleCycleWeather,
+    handleHorn,
+    handleFireShot,
+    handleRestart,
+    handleRepairBoat,
+  });
+
+  useEffect(() => {
+    actionHandlersRef.current = {
+      handleStart,
+      handleTogglePause,
+      handleToggleMute,
+      handleToggleSettings,
+      handleCycleCamera,
+      handleCycleTime,
+      handleCycleWeather,
+      handleHorn,
+      handleFireShot,
+      handleRestart,
+      handleRepairBoat,
+    };
+  });
+
+  useEffect(() => {
+    const router = createInputRouter({
+      getState: () => smRef.current.state,
+      onUserInteract: () => canvasHandleRef.current?.unlockAudio(),
+      onAction: (action: InputAction) => {
+        const h = actionHandlersRef.current;
+        switch (action) {
+          case 'start':
+            h.handleStart();
+            break;
+          case 'toggle_pause':
+            h.handleTogglePause();
+            break;
+          case 'toggle_mute':
+            h.handleToggleMute();
+            break;
+          case 'toggle_settings':
+            h.handleToggleSettings();
+            break;
+          case 'cycle_camera':
+            h.handleCycleCamera();
+            break;
+          case 'cycle_time':
+            h.handleCycleTime();
+            break;
+          case 'cycle_weather':
+            h.handleCycleWeather();
+            break;
+          case 'horn':
+            h.handleHorn();
+            break;
+          case 'fire':
+            h.handleFireShot();
+            break;
+          case 'reset':
+            h.handleRestart();
+            break;
+          case 'repair':
+            h.handleRepairBoat();
+            break;
+        }
+      },
+    });
+    inputRouterRef.current = router;
+    return () => {
+      router.dispose();
+      inputRouterRef.current = null;
+    };
+  }, []);
+
+  const monsterActive =
+    hud.combat !== undefined &&
+    (hud.combat.monsterPhase === 'spawning' || hud.combat.monsterPhase === 'active');
 
   return (
     <SceneErrorBoundary>
       <main className="relative w-screen h-screen overflow-hidden bg-[#0b1f33]">
         {assetsReady && (
           <SeaCanvas
-            phase={phase}
+            gameState={gameState}
             seaState={seaState}
             timeOfDay={timeOfDay}
             weatherMode={weatherMode}
             cameraMode={cameraMode}
             muted={muted}
+            inputRouterRef={inputRouterRef}
             onHudUpdate={setHud}
             onAimLockChange={setAimLocked}
+            onCombatStateChange={handleCombatStateChange}
+            onPerfUpdate={devMode ? setPerf : undefined}
             onSceneReady={handleSceneReady}
-            onStartRequest={handleStart}
-            onTogglePause={handleTogglePause}
-            onCycleCamera={handleCycleCamera}
-            onCycleTime={handleCycleTime}
-            onCycleWeather={handleCycleWeather}
-            onToggleMute={handleToggleMute}
-            onToggleDock={handleToggleDock}
             handleRef={canvasHandleRef}
           />
         )}
 
         {sceneReady && (
           <MaritimeHud
-            phase={phase}
+            gameState={gameState}
             hud={hud}
             seaState={seaState}
             timeOfDay={timeOfDay}
             weatherMode={weatherMode}
             cameraMode={cameraMode}
             muted={muted}
-            dockOpen={dockOpen}
+            settingsOpen={settingsOpen}
             aimLocked={aimLocked}
             onStart={handleStart}
             onResume={handleResume}
@@ -264,10 +403,33 @@ export default function App() {
             onSeaStateChange={setSeaState}
             onTimeOfDayChange={setTimeOfDay}
             onWeatherModeChange={setWeatherMode}
-            onCameraModeChange={setCameraMode}
+            onCameraModeChange={(c) => {
+              setCameraMode(c);
+              canvasHandleRef.current?.resetOrbit();
+            }}
             onToggleMute={handleToggleMute}
-            onToggleDock={handleToggleDock}
+            onToggleSettings={handleToggleSettings}
             onTouchControl={handleTouchControl}
+          />
+        )}
+
+        {sceneReady && devMode && (
+          <DevPanel
+            gameState={gameState}
+            perf={perf}
+            monsterActive={monsterActive}
+            seaState={seaState}
+            timeOfDay={timeOfDay}
+            weatherMode={weatherMode}
+            cameraMode={cameraMode}
+            onToggleMonster={handleToggleMonster}
+            onSeaStateChange={setSeaState}
+            onTimeOfDayChange={setTimeOfDay}
+            onWeatherModeChange={setWeatherMode}
+            onCameraModeChange={(c) => {
+              setCameraMode(c);
+              canvasHandleRef.current?.resetOrbit();
+            }}
           />
         )}
 

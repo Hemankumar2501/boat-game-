@@ -2,11 +2,19 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { getPreloadedGlbBuffer } from './assetPreloader';
 
+export interface SailFadeEntry {
+  material: THREE.Material;
+  baseTransparent: boolean;
+  baseOpacity: number;
+  baseDepthWrite: boolean;
+}
+
 export interface VocShipRig {
   root: THREE.Group;
   windowMaterials: THREE.MeshStandardMaterial[];
   lanternLight: THREE.PointLight;
   flagNodes: THREE.Object3D[];
+  setHelmSightlineFade: (active: boolean) => void;
   dispose: () => void;
 }
 
@@ -30,8 +38,8 @@ export const VOC_SHIP_CONFIG = {
   cannonLocalPos: new THREE.Vector3(0, 1.92, -4.85),
   cannonScale: 1.38,
   hullSprayScale: 1.85,
-  helmCamPos: new THREE.Vector3(0.0, 3.85, 3.9),
-  helmLookPos: new THREE.Vector3(0.0, 2.7, -14.0),
+  helmCamPos: new THREE.Vector3(1.25, 4.95, 1.45),
+  helmLookPos: new THREE.Vector3(-0.35, 2.55, -22.0),
 };
 
 export function loadVocShipModel(
@@ -63,6 +71,9 @@ export function loadVocShipModel(
         const windowMaterials: THREE.MeshStandardMaterial[] = [];
         const flagNodes: THREE.Object3D[] = [];
         const seenMats = new Set<THREE.Material>();
+        const sailFadeEntries: SailFadeEntry[] = [];
+        const seenSailMats = new Set<THREE.Material>();
+        let helmFadeActive = false;
 
         scene.traverse((obj) => {
           if (
@@ -77,9 +88,30 @@ export function loadVocShipModel(
             mesh.castShadow = !isSoftwareGl;
             mesh.receiveShadow = true;
 
+            // Check if this mesh belongs to a sail/lashing blocking the Helm sightline
+            let isBlockingSail = false;
+            let p: THREE.Object3D | null = mesh;
+            while (p) {
+              if (/^VOC_Sail_(Fore|Main|Mizzen|Lashings)/i.test(p.name)) {
+                isBlockingSail = true;
+                break;
+              }
+              p = p.parent;
+            }
+
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const m of mats) {
-              if (!m || seenMats.has(m)) continue;
+              if (!m) continue;
+              if (isBlockingSail && !seenSailMats.has(m)) {
+                seenSailMats.add(m);
+                sailFadeEntries.push({
+                  material: m,
+                  baseTransparent: m.transparent,
+                  baseOpacity: m.opacity,
+                  baseDepthWrite: m.depthWrite,
+                });
+              }
+              if (seenMats.has(m)) continue;
               seenMats.add(m);
 
               const matName = m.name || '';
@@ -151,11 +183,30 @@ export function loadVocShipModel(
           });
         };
 
+        const setHelmSightlineFade = (active: boolean) => {
+          if (active === helmFadeActive) return;
+          helmFadeActive = active;
+          for (let i = 0; i < sailFadeEntries.length; i++) {
+            const entry = sailFadeEntries[i];
+            if (active) {
+              entry.material.transparent = true;
+              entry.material.opacity = 0.15;
+              entry.material.depthWrite = false;
+            } else {
+              entry.material.transparent = entry.baseTransparent;
+              entry.material.opacity = entry.baseOpacity;
+              entry.material.depthWrite = entry.baseDepthWrite;
+            }
+            entry.material.needsUpdate = true;
+          }
+        };
+
         resolve({
           root,
           windowMaterials,
           lanternLight,
           flagNodes,
+          setHelmSightlineFade,
           dispose,
         });
     };

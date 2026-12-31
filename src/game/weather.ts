@@ -93,7 +93,7 @@ export const WEATHER_PRESETS: Record<Exclude<WeatherMode, 'auto'>, WeatherPreset
     waveAmpBonus: 1.82,
     waveSteepBonus: 1.32,
     waveSpeedBonus: 1.36,
-    foamBiasOffset: -0.22,
+    foamBiasOffset: -0.1,
     skyDarken: 0.68,
     cloudOpacity: 0.96,
     visibilityMeters: 210,

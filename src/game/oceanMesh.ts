@@ -72,6 +72,7 @@ export function createOceanSystem(
       uShallowColor: { value: new THREE.Color(atmosphere.waterShallowColor) },
       uScatterColor: { value: new THREE.Color(atmosphere.waterScatterColor) },
       uFoamColor: { value: new THREE.Color(atmosphere.waterFoamColor) },
+      uFoamLightScale: { value: 1.0 },
       uFogColor: { value: new THREE.Color(atmosphere.fogColor) },
       uFogDensity: { value: atmosphere.fogDensity },
     },
@@ -132,6 +133,7 @@ export function createOceanSystem(
       uniform vec3 uShallowColor;
       uniform vec3 uScatterColor;
       uniform vec3 uFoamColor;
+      uniform float uFoamLightScale;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
 
@@ -220,10 +222,16 @@ export function createOceanSystem(
         float sparkle = pow(safeNdoth, 120.0) * smoothstep(0.58, 0.9, hC) * 1.25 * distFade;
         color += (uSunGlowColor * specBroad + uSunDiscColor * (specSharp + sparkle)) * smoothstep(-0.08, 0.12, L.y);
 
-        // Crisp organic lacy whitecap foam on steep rolling wave crests
-        float foamNoise = vnoise(wp * 0.48 + vec2(uTime * 0.25, -uTime * 0.18))
-                        * vnoise(wp * 1.45 - vec2(uTime * 0.32, uTime * 0.28));
-        float crestFoam = smoothstep(uFoamBias, uFoamBias + 0.24, vCrest + foamNoise * 0.48) * (0.2 + 0.8 * distFade);
+        // Multi-scale lacy breakup keeps storm crests textured instead of flat white slabs
+        float foamCoarse = vnoise(wp * 0.34 + vec2(uTime * 0.22, -uTime * 0.16));
+        float foamMid = vnoise(wp * 1.15 - vec2(uTime * 0.3, uTime * 0.24));
+        float foamFine = vnoise(wp * 3.25 + vec2(-uTime * 0.48, uTime * 0.36));
+        float foamNoise = foamCoarse * foamMid;
+        float lacyWeb = smoothstep(0.28, 0.78, foamMid * 0.62 + foamFine * 0.38);
+        float crestRaw = smoothstep(uFoamBias, uFoamBias + 0.30, vCrest + foamNoise * 0.38);
+        float crestFoam = crestRaw * (0.24 + 0.76 * lacyWeb) * (0.18 + 0.82 * distFade);
+        // Subtle foam lace cap along peak ridges only
+        crestFoam = max(crestFoam, smoothstep(uFoamBias + 0.18, uFoamBias + 0.44, vCrest + foamFine * 0.14) * 0.72 * distFade);
 
         // Hull waterline contact foam collar + Kelvin V-wake ribbon etched into water surface
         vec2 rel = wp - uBoatPosXZ;
@@ -256,8 +264,10 @@ export function createOceanSystem(
           bowWave = exp(-bowDist * bowDist * 0.65) * clamp(uBoatSpeed / 9.0, 0.0, 1.2) * 0.8;
         }
 
-        float totalFoam = clamp(crestFoam * 0.88 + collarFoam + wakeFoam * 0.92 + bowWave * 0.72, 0.0, 0.95);
-        color = mix(color, uFoamColor, totalFoam);
+        float totalFoam = clamp(crestFoam * 0.8 + collarFoam * 0.88 + wakeFoam * 0.88 + bowWave * 0.68, 0.0, 0.86);
+        // Scale foam luminance by ambient sky/storm/night light so foam never glows like flat white patches
+        vec3 litFoamColor = uFoamColor * clamp(uFoamLightScale, 0.24, 1.05);
+        color = mix(color, litFoamColor, totalFoam);
 
         // Soft underwater shadow beneath the hull footprint
         float hullOcc = (1.0 - smoothstep(0.45, 0.95, hullDist)) * 0.34;

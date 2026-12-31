@@ -36,6 +36,7 @@ import {
 } from './game/save/saveSystem';
 import type { EventRewardOutcome } from './game/events/eventDirector';
 import { SHIVERGLASS_ISLANDS } from './game/world/shiverglassReach';
+import { getRegionById, REGIONS, type RegionId } from './game/world/regions';
 import { preloadAllGameAssets, type AssetProgress } from './game/assetPreloader';
 import { createInputRouter, type InputAction, type InputRouter } from './game/core/inputRouter';
 import type { PerfSnapshot } from './game/core/perfMonitor';
@@ -169,6 +170,7 @@ function getRequestedCineId(): string | null {
 export default function App() {
   const [saveData, setSaveData] = useState<SaveDataV1>(() => loadGameFromSlot(0));
   const [activePortId, setActivePortId] = useState<string | null>(null);
+  const [activeRegionId, setActiveRegionId] = useState<RegionId>('shiverglass');
   const [chartOpen, setChartOpen] = useState(false);
   const saveRef = useRef(saveData);
   useEffect(() => {
@@ -491,8 +493,45 @@ export default function App() {
         },
         renown: prev.renown + 15,
       }));
+      return;
+    }
+    // Phase 5: Seas 2-4 Bell Shrines unlock Lamp / Root / Storm Bells!
+    for (const reg of REGIONS) {
+      const lm = reg.landmarks.find((l) => l.id === activePortId);
+      if (lm?.bellShrine && !saveRef.current.bellsRung.includes(lm.bellShrine)) {
+        const bell = lm.bellShrine;
+        setSaveData((prev) => ({
+          ...prev,
+          bellsRung: [...prev.bellsRung, bell],
+          equippedBell: bell,
+          currencies: {
+            shells: prev.currencies.shells + 60,
+            starIron: prev.currencies.starIron + 1,
+            stories: prev.currencies.stories + 1,
+          },
+          renown: prev.renown + 35,
+          logEntries: [...prev.logEntries.slice(-23), `Rang the ${reg.bellName} in ${reg.name}.`],
+        }));
+      }
     }
   }, [activePortId, dispatchState, launchCutscene]);
+
+  const handleRegionChange = useCallback((regionId: RegionId) => {
+    const reg = getRegionById(regionId);
+    setActiveRegionId(regionId);
+    setTimeOfDay(reg.defaultTime);
+    setWeatherMode(reg.defaultWeather);
+    setSeaState(reg.defaultSea);
+  }, []);
+
+  const handleSailToRegion = useCallback((regionId: RegionId) => {
+    setActiveRegionId(regionId);
+    canvasHandleRef.current?.sailToRegion(regionId);
+  }, []);
+
+  const handleEquipBell = useCallback((bellId: SaveDataV1['equippedBell']) => {
+    setSaveData((prev) => ({ ...prev, equippedBell: bellId }));
+  }, []);
 
   const handleRecruitCrew = useCallback(
     (crewId: 'ilse' | 'pym') => {
@@ -867,6 +906,7 @@ export default function App() {
             onCutsceneGameEvents={handleCutsceneGameEvents}
             onWorldReward={handleWorldReward}
             onCombatStat={handleCombatStat}
+            onRegionChange={handleRegionChange}
             onRequestCutscene={(id) => launchCutscene(id, false)}
             onAimLockChange={setAimLocked}
             onCombatStateChange={handleCombatStateChange}
@@ -920,12 +960,15 @@ export default function App() {
         {sceneReady && chartOpen && (gameState === 'sailing' || gameState === 'combat') && (
           <ChartModal
             save={saveData}
+            activeRegionId={activeRegionId}
             playerX={hud.world?.playerX ?? 0}
             playerZ={hud.world?.playerZ ?? 0}
             playerHeadingDeg={hud.headingDeg}
             activeEventPos={hud.world?.activeEventPos ?? null}
             onClose={() => setChartOpen(false)}
             onSetWaypoint={handleSetWaypoint}
+            onSailToRegion={handleSailToRegion}
+            onEquipBell={handleEquipBell}
             onClaimBounty={handleClaimBounty}
             onSelectBounty={handleSelectBounty}
             onFishCaught={handleFishCaught}
@@ -935,7 +978,25 @@ export default function App() {
 
         {sceneReady && gameState === 'port' && activePortId && (
           <PortScreen
-            island={SHIVERGLASS_ISLANDS.find((i) => i.id === activePortId) ?? SHIVERGLASS_ISLANDS[0]}
+            island={
+              SHIVERGLASS_ISLANDS.find((i) => i.id === activePortId) ??
+              REGIONS.flatMap((r) => r.landmarks)
+                .filter((l) => l.id === activePortId)
+                .map((l) => ({
+                  id: l.id as 'beaconhold',
+                  name: l.name,
+                  subtitle: l.subtitle,
+                  x: l.x,
+                  z: l.z,
+                  dockRadius: l.dockRadius,
+                  hasPort: l.hasPort,
+                  kind: 'hull_town' as const,
+                  colorHex: '#f4d498',
+                  oddityTitle: l.oddityTitle,
+                  oddityBody: l.oddityBody,
+                }))[0] ??
+              SHIVERGLASS_ISLANDS[0]
+            }
             save={saveData}
             onLeave={handleLeavePort}
             onRestAndMeal={handleRestAndMeal}

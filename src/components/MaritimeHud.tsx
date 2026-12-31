@@ -768,6 +768,16 @@ export function MaritimeHud(props: MaritimeHudProps) {
                     {hud.world.activeEventLabel} · {hud.world.activeEventDistance}m
                   </div>
                 )}
+                {hud.world.regionTwistActive && (
+                  <div className="mt-1 px-2.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/60 text-[10px] font-mono text-amber-200 whitespace-nowrap animate-pulse">
+                    {hud.world.regionTwistActive}
+                  </div>
+                )}
+                {!hud.world.activeEventLabel && !hud.world.regionTwistActive && hud.world.regionName && (
+                  <div className="mt-0.5 text-[9px] font-mono uppercase tracking-[0.18em] text-[#f4d498]/85 whitespace-nowrap hud-text-shadow">
+                    {hud.world.regionName}
+                  </div>
+                )}
               </div>
             )
           )}
@@ -1002,7 +1012,7 @@ export function MaritimeHud(props: MaritimeHudProps) {
       {/* World event reward toast */}
       {isPlayable && hud.world && hud.world.rewardBannerAlpha > 0.02 && hud.world.rewardBanner && (
         <div
-          className="fixed left-1/2 -translate-x-1/2 top-28 xl:top-20 pointer-events-none z-20"
+          className="fixed left-1/2 -translate-x-1/2 top-36 xl:top-28 pointer-events-none z-20"
           style={{ opacity: hud.world.rewardBannerAlpha }}
         >
           <div className="px-4 py-1.5 rounded-full bg-emerald-950/90 border border-emerald-400/60 text-emerald-100 text-xs font-semibold tracking-wider uppercase shadow-[0_8px_24px_rgba(0,0,0,0.4)] whitespace-nowrap">

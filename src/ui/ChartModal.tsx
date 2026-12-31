@@ -9,17 +9,21 @@ import {
   type FishSpecies,
 } from '../game/progression/activities';
 import { buildNoticePoster } from '../game/progression/renown';
-import type { SaveDataV1, SaveWaypoint } from '../game/save/saveSystem';
+import type { BellId, SaveDataV1, SaveWaypoint } from '../game/save/saveSystem';
+import { REGIONS, type RegionId } from '../game/world/regions';
 import { SHIVERGLASS_ISLANDS } from '../game/world/shiverglassReach';
 
 interface ChartModalProps {
   save: SaveDataV1;
+  activeRegionId: RegionId;
   playerX: number;
   playerZ: number;
   playerHeadingDeg: number;
   activeEventPos: { x: number; z: number; label: string } | null;
   onClose: () => void;
   onSetWaypoint: (wp: SaveWaypoint | null) => void;
+  onSailToRegion: (regionId: RegionId) => void;
+  onEquipBell: (bellId: BellId) => void;
   onClaimBounty: (bountyId: string) => void;
   onSelectBounty: (bountyId: string) => void;
   onFishCaught: (fish: FishSpecies) => void;
@@ -30,12 +34,15 @@ type ModalTab = 'chart' | 'poster' | 'fishing' | 'log';
 
 export function ChartModal({
   save,
+  activeRegionId,
   playerX,
   playerZ,
   playerHeadingDeg,
   activeEventPos,
   onClose,
   onSetWaypoint,
+  onSailToRegion,
+  onEquipBell,
   onClaimBounty,
   onSelectBounty,
   onFishCaught,
@@ -144,7 +151,59 @@ export function ChartModal({
 
         <div className="p-4 sm:p-5 text-white min-h-[280px]">
           {tab === 'chart' && (
-            <div className="flex flex-col lg:flex-row gap-4">
+            <div className="flex flex-col gap-3">
+              {/* Seas 1-4 Fast-Sail Bar & Equipped Bell Switcher */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="region-selector">
+                {REGIONS.map((reg) => {
+                  const active = reg.id === activeRegionId;
+                  const unlockedBell = save.bellsRung.includes(reg.bellId);
+                  return (
+                    <button
+                      key={reg.id}
+                      type="button"
+                      data-testid={`sail-region-${reg.id}`}
+                      onClick={() => {
+                        onSailToRegion(reg.id);
+                        onClose();
+                      }}
+                      className={`text-left rounded-md border px-2.5 py-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#133554] border-[#f4d498]'
+                          : 'bg-black/25 border-white/15 hover:border-white/35'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-mono">
+                        <span style={{ color: reg.accentColor }}>Sea {reg.index}</span>
+                        {unlockedBell && <span className="text-[#f4d498]">Bell</span>}
+                      </div>
+                      <div className="text-xs font-semibold text-[#fbf7ef] truncate">{reg.name}</div>
+                      <div className="text-[9px] text-white/60 truncate">{reg.twistLabel}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {save.bellsRung.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  <span className="text-white/60 uppercase tracking-wider mr-1">Equipped Bell:</span>
+                  {save.bellsRung.map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => onEquipBell(b)}
+                      className={`px-2 py-0.5 rounded border uppercase cursor-pointer ${
+                        save.equippedBell === b
+                          ? 'bg-[#f4d498] text-[#0a2239] border-[#f4d498] font-bold'
+                          : 'bg-white/5 text-white/80 border-white/20 hover:bg-white/15'
+                      }`}
+                    >
+                      {b}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-col lg:flex-row gap-4">
               {/* Interactive parchment sea chart */}
               <div className="flex-1 rounded-md border border-[#8f744c] bg-[#efe6d5] overflow-hidden relative">
                 <svg viewBox="0 0 520 320" className="w-full h-auto block">
@@ -293,6 +352,7 @@ export function ChartModal({
                     </div>
                   );
                 })}
+              </div>
               </div>
             </div>
           )}

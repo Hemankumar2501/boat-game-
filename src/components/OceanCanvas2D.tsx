@@ -373,6 +373,7 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
         pushHudNow();
       },
       triggerNextEvent: () => {},
+      sailToRegion: () => {},
       syncProgression: () => {},
       repairBoat,
       resetOrbit: () => {},

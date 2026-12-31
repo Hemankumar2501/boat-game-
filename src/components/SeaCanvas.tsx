@@ -63,6 +63,17 @@ import {
   createShiverglassFloes,
   SHIVERGLASS_ISLANDS,
 } from '../game/world/shiverglassReach';
+import {
+  createGallowgreenKelp,
+  createLanternfallLamps,
+  createThunderstairSpouts,
+  evaluateRegionSailingTwist,
+  getActiveRegion,
+  getRegionById,
+  REGIONS,
+  type RegionId,
+} from '../game/world/regions';
+import { createSeas2to4Scene } from '../render/world/seas2to4Scene';
 import { createShiverglassScene } from '../render/world/shiverglassScene';
 import { loadIceCreatureModel } from '../game/iceCreatureLoader';
 import { createBoatCannon, createMonsterVisualSystem } from '../game/monsterModel';
@@ -105,6 +116,7 @@ export interface SeaCanvasHandle {
   setTouchRepair: (holding: boolean) => void;
   fillResolve: () => void;
   triggerNextEvent: () => void;
+  sailToRegion: (regionId: RegionId) => void;
   syncProgression: (opts: {
     maxHp: number;
     reloadMul: number;
@@ -135,6 +147,7 @@ export interface SeaCanvasProps {
   onCutsceneGameEvents?: (events: GameEvent[]) => void;
   onWorldReward?: (outcome: EventRewardOutcome, meta?: { kind?: 'floe' | 'event' }) => void;
   onCombatStat?: (stat: 'perfect_dodge' | 'ram' | 'hit_taken') => void;
+  onRegionChange?: (regionId: RegionId) => void;
   onRequestCutscene?: (id: string) => void;
   onAimLockChange?: (locked: boolean) => void;
   onCombatStateChange?: (monsterActive: boolean, boatSunk: boolean) => void;
@@ -199,6 +212,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
     onCutsceneGameEvents: props.onCutsceneGameEvents,
     onWorldReward: props.onWorldReward,
     onCombatStat: props.onCombatStat,
+    onRegionChange: props.onRegionChange,
     onRequestCutscene: props.onRequestCutscene,
     onAimLockChange: props.onAimLockChange,
     onCombatStateChange: props.onCombatStateChange,
@@ -249,6 +263,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       onCutsceneGameEvents: props.onCutsceneGameEvents,
       onWorldReward: props.onWorldReward,
       onCombatStat: props.onCombatStat,
+      onRegionChange: props.onRegionChange,
       onRequestCutscene: props.onRequestCutscene,
       onAimLockChange: props.onAimLockChange,
       onCombatStateChange: props.onCombatStateChange,
@@ -466,6 +481,15 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const floes = createShiverglassFloes();
     const shiverglass = createShiverglassScene(floes);
     scene.add(shiverglass.group);
+    // Phase 5: Seas 2-4 instanced scenery & distinct sailing twists
+    const lanternLamps = createLanternfallLamps();
+    const kelpZones = createGallowgreenKelp();
+    const waterspouts = createThunderstairSpouts();
+    const seas2to4 = createSeas2to4Scene(lanternLamps, kelpZones, waterspouts);
+    scene.add(seas2to4.group);
+    let lastRegionId: RegionId = 'shiverglass';
+    let regionTwistActive: string | null = null;
+    let regionFogOverride: number | null = null;
     const eventDirector = createEventDirector(62);
     const gamepad = createGamepadPoller();
     let sanctumRevealTriggered = false;
@@ -561,19 +585,35 @@ export function SeaCanvas(props: SeaCanvasProps) {
     };
 
     const buildWorldHud = () => {
-      const compassMarkers = SHIVERGLASS_ISLANDS.map((isl) =>
-        computeCompassMarker(
-          isl.id,
-          isl.name,
-          isl.kind === 'frost_shrine' ? 'bell' : 'island',
-          isl.x,
-          isl.z,
-          boat.x,
-          boat.z,
-          boat.heading,
-          isl.colorHex,
-        ),
-      );
+      const curReg = getActiveRegion(boat.x, boat.z);
+      const compassMarkers =
+        curReg.id === 'shiverglass'
+          ? SHIVERGLASS_ISLANDS.map((isl) =>
+              computeCompassMarker(
+                isl.id,
+                isl.name,
+                isl.kind === 'frost_shrine' ? 'bell' : 'island',
+                isl.x,
+                isl.z,
+                boat.x,
+                boat.z,
+                boat.heading,
+                isl.colorHex,
+              ),
+            )
+          : curReg.landmarks.map((lm) =>
+              computeCompassMarker(
+                lm.id,
+                lm.name,
+                lm.bellShrine ? 'bell' : 'island',
+                lm.x,
+                lm.z,
+                boat.x,
+                boat.z,
+                boat.heading,
+                curReg.accentColor,
+              ),
+            );
       if (eventDirector.activeEvent) {
         compassMarkers.push(
           computeCompassMarker(
@@ -615,6 +655,16 @@ export function SeaCanvas(props: SeaCanvasProps) {
           break;
         }
       }
+      if (!nearbyPortId) {
+        for (const lm of curReg.landmarks) {
+          if (!lm.hasPort) continue;
+          if (Math.hypot(boat.x - lm.x, boat.z - lm.z) <= lm.dockRadius) {
+            nearbyPortId = lm.id;
+            nearbyPortName = lm.name;
+            break;
+          }
+        }
+      }
 
       return {
         compassMarkers,
@@ -632,6 +682,9 @@ export function SeaCanvas(props: SeaCanvasProps) {
         playerZ: boat.z,
         rewardBanner: eventDirector.lastRewardBanner,
         rewardBannerAlpha: Math.min(1, eventDirector.lastRewardTimer / 0.6),
+        regionId: curReg.id,
+        regionName: curReg.name,
+        regionTwistActive,
       };
     };
 
@@ -824,6 +877,20 @@ export function SeaCanvas(props: SeaCanvasProps) {
         const ev = spawnWorldEvent(eventDirector, nextId, boat.x, boat.z, boat.heading);
         eventDirector.lastRewardBanner = `${ev.label} Ahead!`;
         eventDirector.lastRewardTimer = 3.0;
+        pushHudNow();
+      },
+      sailToRegion: (regionId: RegionId) => {
+        const reg = getRegionById(regionId);
+        boat.x = reg.spawnX;
+        boat.z = reg.spawnZ;
+        boat.heading = 0;
+        boat.speed = 6.0;
+        camInitialized = false;
+        lastRegionId = reg.id;
+        regionTwistActive = null;
+        eventDirector.lastRewardBanner = `Entered ${reg.name}`;
+        eventDirector.lastRewardTimer = 3.0;
+        callbacksRef.current.onRegionChange?.(reg.id);
         pushHudNow();
       },
       syncProgression: (opts) => {
@@ -1043,6 +1110,38 @@ export function SeaCanvas(props: SeaCanvasProps) {
           latestWindDirZ = weatherEffects.windDirZ;
 
           stepBoatPhysics(boat, liveInput, simTime, fixedDt, stepSeaPreset, weatherEffects);
+
+          // Phase 5: Evaluate active sea & distinct sailing twist (no loading screens!)
+          const curRegion = getActiveRegion(boat.x, boat.z);
+          if (curRegion.id !== lastRegionId) {
+            lastRegionId = curRegion.id;
+            eventDirector.lastRewardBanner = `Entered ${curRegion.name}`;
+            eventDirector.lastRewardTimer = 3.2;
+            callbacksRef.current.onRegionChange?.(curRegion.id);
+          }
+          const twist = evaluateRegionSailingTwist(
+            curRegion.id,
+            boat.x,
+            boat.z,
+            boat.speed,
+            lampLevelScalar,
+            kelpZones,
+            waterspouts,
+            fixedDt,
+          );
+          regionFogOverride = twist.fogDensityOverride;
+          if (twist.kelpGrabbed) {
+            boat.speed *= twist.speedDragMul;
+            regionTwistActive = 'KELP GRAB — BOOST THROUGH!';
+          } else if (twist.spoutRiding) {
+            boat.y += twist.liftDeltaY;
+            boat.speed = Math.min(24, boat.speed + twist.surgeBoost);
+            regionTwistActive = 'WATERSPOUT UPDRAFT!';
+          } else if (curRegion.id === 'lanternfall') {
+            regionTwistActive = `LAMP VISIBILITY · LV ${lampLevelScalar}`;
+          } else {
+            regionTwistActive = null;
+          }
           if (curState === 'cutscene' && _cineSample.shipRollBias !== 0) {
             boat.roll += (_cineSample.shipRollBias - boat.roll) * Math.min(1, fixedDt * 3.5);
           }
@@ -1287,7 +1386,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
         // Update bow spray & transom whitewater particles
         spray.update(boat, simTime, dt, activeSeaPreset, atmo.waterFoamColor, vocHullScale);
 
-        // Update Shiverglass Reach islands, aurora, floes, events & 3-phase boss props
+        // Update Shiverglass Reach & Seas 2-4 scenery
         shiverglass.update(
           simTime,
           dt,
@@ -1298,6 +1397,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
           curWaveSpd,
           timeOfDayRef.current === 'night' || timeOfDayRef.current === 'sunset',
         );
+        seas2to4.update(simTime, dt, curAmp, curWaveSpd, boat.z);
 
         // Update wind-driven 3D rain streaks & wave splashes
         rain.update(
@@ -1347,11 +1447,10 @@ export function SeaCanvas(props: SeaCanvasProps) {
       curAzim = THREE.MathUtils.damp(curAzim, atmo.sunAzimuthDeg, dampAtmo, dt);
       const lightningBoost = weather.lightningFlash * 0.42;
       curExposure = THREE.MathUtils.damp(curExposure, atmo.exposure + lightningBoost, dampAtmo, dt);
-      const targetFogDensity = THREE.MathUtils.lerp(
-        atmo.fogDensity,
-        weather.fogDensityOverride,
-        weather.fogBlend,
-      );
+      const targetFogDensity =
+        regionFogOverride !== null
+          ? regionFogOverride
+          : THREE.MathUtils.lerp(atmo.fogDensity, weather.fogDensityOverride, weather.fogBlend);
       curFogDensity = THREE.MathUtils.damp(curFogDensity, targetFogDensity, dampAtmo, dt);
       const effectiveStarOp = atmo.starOpacity * (1 - weather.cloudOpacity * 0.85);
       curStarOp = THREE.MathUtils.damp(curStarOp, effectiveStarOp, dampAtmo, dt);
@@ -1814,6 +1913,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       props.handleRef.current = null;
       audio.dispose();
+      seas2to4.dispose();
       shiverglass.dispose();
       rain.dispose();
       spray.dispose();

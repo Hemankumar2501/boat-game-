@@ -31,6 +31,7 @@ import {
   stepBoatPhysics,
 } from '../game/boatPhysics';
 import { advanceFixedStep, createFixedStepClock, resetFixedStepClock } from '../game/core/fixedStep';
+import { createGamepadPoller } from '../game/core/gamepad';
 import { sampleHeldControls, type InputRouter } from '../game/core/inputRouter';
 import { createPerfMonitor, type PerfSnapshot } from '../game/core/perfMonitor';
 import { isPlayableState, type GameState } from '../game/core/stateMachine';
@@ -104,7 +105,13 @@ export interface SeaCanvasHandle {
   setTouchRepair: (holding: boolean) => void;
   fillResolve: () => void;
   triggerNextEvent: () => void;
-  syncProgression: (opts: { maxHp: number; reloadMul: number; damageMul: number; restoreFullHp?: boolean }) => void;
+  syncProgression: (opts: {
+    maxHp: number;
+    reloadMul: number;
+    damageMul: number;
+    lampLevel?: number;
+    restoreFullHp?: boolean;
+  }) => void;
   repairBoat: () => void;
   resetOrbit: () => void;
   unlockAudio: () => void;
@@ -122,10 +129,12 @@ export interface SeaCanvasProps {
   cutscenePlayerRef?: React.MutableRefObject<CutscenePlayer>;
   cutsceneSkipHoldRef?: React.MutableRefObject<boolean>;
   hoarfatherFreed?: boolean;
+  waypoint?: { x: number; z: number; label: string } | null;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onCutsceneSnapshot?: (snapshot: CutsceneSnapshot) => void;
   onCutsceneGameEvents?: (events: GameEvent[]) => void;
-  onWorldReward?: (outcome: EventRewardOutcome) => void;
+  onWorldReward?: (outcome: EventRewardOutcome, meta?: { kind?: 'floe' | 'event' }) => void;
+  onCombatStat?: (stat: 'perfect_dodge' | 'ram' | 'hit_taken') => void;
   onRequestCutscene?: (id: string) => void;
   onAimLockChange?: (locked: boolean) => void;
   onCombatStateChange?: (monsterActive: boolean, boatSunk: boolean) => void;
@@ -189,6 +198,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
     onCutsceneSnapshot: props.onCutsceneSnapshot,
     onCutsceneGameEvents: props.onCutsceneGameEvents,
     onWorldReward: props.onWorldReward,
+    onCombatStat: props.onCombatStat,
     onRequestCutscene: props.onRequestCutscene,
     onAimLockChange: props.onAimLockChange,
     onCombatStateChange: props.onCombatStateChange,
@@ -196,9 +206,13 @@ export function SeaCanvas(props: SeaCanvasProps) {
     onSceneReady: props.onSceneReady,
   });
   const hoarfatherFreedRef = useRef(Boolean(props.hoarfatherFreed));
+  const waypointRef = useRef(props.waypoint ?? null);
   useEffect(() => {
     hoarfatherFreedRef.current = Boolean(props.hoarfatherFreed);
   }, [props.hoarfatherFreed]);
+  useEffect(() => {
+    waypointRef.current = props.waypoint ?? null;
+  }, [props.waypoint]);
 
   useEffect(() => {
     stateRef.current = props.gameState;
@@ -234,6 +248,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       onCutsceneSnapshot: props.onCutsceneSnapshot,
       onCutsceneGameEvents: props.onCutsceneGameEvents,
       onWorldReward: props.onWorldReward,
+      onCombatStat: props.onCombatStat,
       onRequestCutscene: props.onRequestCutscene,
       onAimLockChange: props.onAimLockChange,
       onCombatStateChange: props.onCombatStateChange,
@@ -452,8 +467,10 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const shiverglass = createShiverglassScene(floes);
     scene.add(shiverglass.group);
     const eventDirector = createEventDirector(62);
+    const gamepad = createGamepadPoller();
     let sanctumRevealTriggered = false;
     let freedCutsceneTriggered = false;
+    let lampLevelScalar = 0;
 
     if (!isSoftwareGl) {
       try {
@@ -572,6 +589,21 @@ export function SeaCanvas(props: SeaCanvasProps) {
           ),
         );
       }
+      if (waypointRef.current) {
+        compassMarkers.push(
+          computeCompassMarker(
+            'waypoint',
+            waypointRef.current.label,
+            'event',
+            waypointRef.current.x,
+            waypointRef.current.z,
+            boat.x,
+            boat.z,
+            boat.heading,
+            '#f43f5e',
+          ),
+        );
+      }
 
       let nearbyPortId: string | null = null;
       let nearbyPortName: string | null = null;
@@ -593,6 +625,11 @@ export function SeaCanvas(props: SeaCanvasProps) {
         activeEventDistance: eventDirector.activeEvent
           ? Math.round(Math.hypot(eventDirector.activeEvent.x - boat.x, eventDirector.activeEvent.z - boat.z))
           : null,
+        activeEventPos: eventDirector.activeEvent
+          ? { x: eventDirector.activeEvent.x, z: eventDirector.activeEvent.z, label: eventDirector.activeEvent.label }
+          : null,
+        playerX: boat.x,
+        playerZ: boat.z,
         rewardBanner: eventDirector.lastRewardBanner,
         rewardBannerAlpha: Math.min(1, eventDirector.lastRewardTimer / 0.6),
       };
@@ -791,6 +828,9 @@ export function SeaCanvas(props: SeaCanvasProps) {
       },
       syncProgression: (opts) => {
         applyProgressionToCombat(combat, opts);
+        if (typeof opts.lampLevel === 'number') {
+          lampLevelScalar = Math.max(0, Math.min(3, opts.lampLevel));
+        }
         if (opts.restoreFullHp) {
           combat.boatHp = combat.boatMaxHp;
           combat.boatSunk = false;
@@ -971,6 +1011,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
             foamBias: curFoamBias,
           };
 
+          const pad = isPlayable ? gamepad.poll() : null;
           if (curState === 'cutscene') {
             // Safe autopilot steering during cutscenes; player cannot take damage
             liveInput.throttle = 0.72;
@@ -979,11 +1020,23 @@ export function SeaCanvas(props: SeaCanvasProps) {
             liveInput.brace = false;
           } else if (router) {
             sampleHeldControls(router.keys, router.touch, curState, liveInput);
+            if (pad?.connected) {
+              liveInput.throttle = Math.max(-1, Math.min(1, liveInput.throttle + pad.throttle));
+              liveInput.steer = Math.max(-1, Math.min(1, liveInput.steer + pad.steer));
+              liveInput.boost = liveInput.boost || pad.boost;
+              liveInput.brace = Boolean(liveInput.brace || pad.brace);
+            }
           } else {
             liveInput.throttle = 0;
             liveInput.steer = 0;
             liveInput.boost = false;
             liveInput.brace = false;
+          }
+          if (pad?.connected) {
+            if (pad.fireBowPressed) fireBowNow(0);
+            if (pad.firePortPressed) fireSide('port');
+            if (pad.fireStarboardPressed) fireSide('starboard');
+            if (pad.hornPressed) triggerHorn();
           }
 
           latestWindDirX = weatherEffects.windDirX;
@@ -1036,17 +1089,20 @@ export function SeaCanvas(props: SeaCanvasProps) {
                 f.respawnTimer = 45;
                 combat.resolve = Math.min(COMBAT_CONFIG.resolveMax, combat.resolve + 8);
                 audio.playMeteorSplash();
-                callbacksRef.current.onWorldReward?.({
-                  type: 'completed',
-                  shells: 6,
-                  starIron: 0,
-                  stories: 0,
-                  renown: 2,
-                  resolveGain: 8,
-                  hullDamage: 0,
-                  hullHeal: 0,
-                  banner: 'Ice Floe Shattered! +6 Shells',
-                });
+                callbacksRef.current.onWorldReward?.(
+                  {
+                    type: 'completed',
+                    shells: 6,
+                    starIron: 0,
+                    stories: 0,
+                    renown: 2,
+                    resolveGain: 8,
+                    hullDamage: 0,
+                    hullHeal: 0,
+                    banner: 'Ice Floe Shattered! +6 Shells',
+                  },
+                  { kind: 'floe' },
+                );
               } else {
                 const nx = (boat.x - f.x) / Math.max(0.1, dFloe);
                 const nz = (boat.z - f.z) / Math.max(0.1, dFloe);
@@ -1084,7 +1140,9 @@ export function SeaCanvas(props: SeaCanvasProps) {
               } else {
                 audio.playPerfectReload();
               }
-              callbacksRef.current.onWorldReward?.(evOutcome);
+              callbacksRef.current.onWorldReward?.(evOutcome, {
+                kind: evOutcome.type === 'completed' || evOutcome.type === 'rogue_braced' ? 'event' : undefined,
+              });
             }
 
             if (!hoarfatherFreedRef.current && !sanctumRevealTriggered && combat.phase === 'inactive') {
@@ -1098,6 +1156,19 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
           if (combatEvents.length > 0) {
             playCombatEventsAudio(audio, combatEvents);
+            for (const ev of combatEvents) {
+              if (ev.type === 'fish_dodged' && ev.perfect) {
+                callbacksRef.current.onCombatStat?.('perfect_dodge');
+              } else if (ev.type === 'ram_hit') {
+                callbacksRef.current.onCombatStat?.('ram');
+                gamepad.rumble(200, 0.8, 0.5);
+              } else if (ev.type === 'fish_hit_boat') {
+                callbacksRef.current.onCombatStat?.('hit_taken');
+                gamepad.rumble(180, 0.7, 0.4);
+              } else if (ev.type === 'broadside_fire' || ev.type === 'cannon_fire') {
+                gamepad.rumble(110, 0.4, 0.25);
+              }
+            }
             if (
               !freedCutsceneTriggered &&
               combatEvents.some((ev) => ev.type === 'boss_freed')
@@ -1388,13 +1459,15 @@ export function SeaCanvas(props: SeaCanvasProps) {
         vocShip.setHelmSightlineFade(isPlayable && cameraModeRef.current === 'helm');
       }
 
-      // Boat lights brighten automatically in sunset, night, dense fog & rainstorms
-      boatModel.lanternLight.intensity = curBoatLight * 4.5;
-      boatModel.lanternBulb.emissiveIntensity = 0.6 + curBoatLight * 1.4;
+      // Boat lights brighten automatically in sunset, night, fog, storms & Stern Lamp upgrades
+      const lampBoost = 1.0 + lampLevelScalar * 0.42;
+      boatModel.lanternLight.intensity = curBoatLight * 4.5 * lampBoost;
+      boatModel.lanternBulb.emissiveIntensity = 0.6 + curBoatLight * 1.4 * lampBoost;
       boatModel.portLight.emissiveIntensity = 0.6 + curBoatLight * 1.25;
       boatModel.starboardLight.emissiveIntensity = 0.6 + curBoatLight * 1.25;
       if (vocShip) {
-        vocShip.lanternLight.intensity = curBoatLight * 8.5;
+        vocShip.lanternLight.intensity = curBoatLight * 8.5 * lampBoost;
+        vocShip.lanternLight.distance = 22 + lampLevelScalar * 10;
         const winEmissive = 0.35 + curBoatLight * 1.65;
         for (const wm of vocShip.windowMaterials) {
           wm.emissiveIntensity = winEmissive;

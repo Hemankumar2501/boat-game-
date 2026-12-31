@@ -91,6 +91,9 @@ export interface WorldHudSnapshot {
   activeEventLabel: string | null;
   activeEventHint: string | null;
   activeEventDistance: number | null;
+  activeEventPos: { x: number; z: number; label: string } | null;
+  playerX: number;
+  playerZ: number;
   rewardBanner: string;
   rewardBannerAlpha: number;
 }

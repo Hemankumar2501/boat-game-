@@ -3,6 +3,7 @@ import {
   Bell,
   Crosshair,
   Heart,
+  Map as MapIcon,
   Pause,
   Play,
   RotateCcw,
@@ -61,6 +62,7 @@ interface MaritimeHudProps {
   onToggleSettings: () => void;
   onReplayOpening?: () => void;
   onDockPort?: (islandId: string) => void;
+  onOpenChart?: () => void;
   onTouchControl: (throttle: number, steer: number, boost: boolean, brace?: boolean) => void;
 }
 
@@ -784,6 +786,20 @@ export function MaritimeHud(props: MaritimeHudProps) {
               className="hidden sm:flex w-10 h-10 rounded-md bg-[rgba(7,22,38,0.72)] hover:bg-[rgba(12,34,58,0.9)] border border-white/15 text-white items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <Wind className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="chart-toggle-btn"
+              aria-label="Open Sea Chart and Log"
+              title="Chart & Folio (J)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onOpenChart?.();
+              }}
+              className="w-10 h-10 rounded-md bg-[rgba(7,22,38,0.72)] hover:bg-[rgba(12,34,58,0.9)] border border-white/15 text-[#f4d498] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <MapIcon className="w-4 h-4" aria-hidden="true" />
             </button>
             <button
               type="button"

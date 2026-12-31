@@ -20,7 +20,9 @@ import type { CutsceneSnapshot, GameEvent } from './cinematics/engine/types';
 import { getCutsceneById, OPENING_BELL_CUTSCENE } from './cinematics/shots';
 import { CineViewer } from './dev/CineViewer';
 import { DevPanel } from './dev/DevPanel';
+import { ChartModal } from './ui/ChartModal';
 import { PortScreen } from './ui/PortScreen';
+import { BOUNTY_CONTRACTS, type FishSpecies } from './game/progression/activities';
 import {
   getDamageMultiplierFromSave,
   getMaxHullFromUpgrades,
@@ -28,7 +30,9 @@ import {
   getUpgradeCost,
   loadGameFromSlot,
   saveGameToSlot,
+  type MealBuffId,
   type SaveDataV1,
+  type SaveWaypoint,
 } from './game/save/saveSystem';
 import type { EventRewardOutcome } from './game/events/eventDirector';
 import { SHIVERGLASS_ISLANDS } from './game/world/shiverglassReach';
@@ -165,6 +169,7 @@ function getRequestedCineId(): string | null {
 export default function App() {
   const [saveData, setSaveData] = useState<SaveDataV1>(() => loadGameFromSlot(0));
   const [activePortId, setActivePortId] = useState<string | null>(null);
+  const [chartOpen, setChartOpen] = useState(false);
   const saveRef = useRef(saveData);
   useEffect(() => {
     saveRef.current = saveData;
@@ -237,8 +242,16 @@ export default function App() {
       maxHp: getMaxHullFromUpgrades(next.upgrades),
       reloadMul: getReloadMultiplierFromSave(next),
       damageMul: getDamageMultiplierFromSave(next),
+      lampLevel: next.upgrades.lampLevel,
       restoreFullHp,
     });
+  }, []);
+
+  const appendLog = useCallback((entry: string) => {
+    setSaveData((prev) => ({
+      ...prev,
+      logEntries: [...prev.logEntries.slice(-23), entry],
+    }));
   }, []);
 
   const handleCutsceneGameEvents = useCallback(
@@ -271,6 +284,33 @@ export default function App() {
               crewJoined: [...prev.crewJoined, 'bran'],
               currencies: { ...prev.currencies, stories: prev.currencies.stories + 1 },
               renown: prev.renown + 25,
+              logEntries: [...prev.logEntries.slice(-23), 'Bran Tull left Beaconhold and joined as gunner.'],
+            };
+            syncSaveToCombat(next, false);
+            return next;
+          });
+        } else if (ev.type === 'recruit_ilse') {
+          setSaveData((prev) => {
+            if (prev.crewJoined.includes('ilse')) return prev;
+            const next: SaveDataV1 = {
+              ...prev,
+              crewJoined: [...prev.crewJoined, 'ilse'],
+              currencies: { ...prev.currencies, stories: prev.currencies.stories + 1 },
+              renown: prev.renown + 25,
+              logEntries: [...prev.logEntries.slice(-23), 'Ilse Quill stepped onto solid ground and joined as navigator.'],
+            };
+            syncSaveToCombat(next, false);
+            return next;
+          });
+        } else if (ev.type === 'recruit_pym') {
+          setSaveData((prev) => {
+            if (prev.crewJoined.includes('pym')) return prev;
+            const next: SaveDataV1 = {
+              ...prev,
+              crewJoined: [...prev.crewJoined, 'pym'],
+              currencies: { ...prev.currencies, stories: prev.currencies.stories + 1 },
+              renown: prev.renown + 25,
+              logEntries: [...prev.logEntries.slice(-23), 'Mother Pym claimed the galley stove as her own.'],
             };
             syncSaveToCombat(next, false);
             return next;
@@ -289,6 +329,7 @@ export default function App() {
                 stories: prev.currencies.stories + 1,
               },
               renown: prev.renown + 50,
+              logEntries: [...prev.logEntries.slice(-23), 'Freed The Hoarfather and rang the Frost Bell.'],
             };
             syncSaveToCombat(next, false);
             return next;
@@ -306,23 +347,50 @@ export default function App() {
     [dispatchState, syncSaveToCombat],
   );
 
-  const handleWorldReward = useCallback((outcome: EventRewardOutcome) => {
-    if (outcome.shells === 0 && outcome.starIron === 0 && outcome.stories === 0 && outcome.renown === 0) {
-      return;
-    }
+  const handleWorldReward = useCallback(
+    (outcome: EventRewardOutcome, meta?: { kind?: 'floe' | 'event' }) => {
+      if (
+        outcome.shells === 0 &&
+        outcome.starIron === 0 &&
+        outcome.stories === 0 &&
+        outcome.renown === 0 &&
+        !meta?.kind
+      ) {
+        return;
+      }
+      setSaveData((prev) => ({
+        ...prev,
+        currencies: {
+          shells: prev.currencies.shells + outcome.shells,
+          starIron: prev.currencies.starIron + outcome.starIron,
+          stories: prev.currencies.stories + outcome.stories,
+        },
+        renown: prev.renown + outcome.renown,
+        stats: {
+          ...prev.stats,
+          floesShattered: prev.stats.floesShattered + (meta?.kind === 'floe' ? 1 : 0),
+          eventsCompleted: prev.stats.eventsCompleted + (meta?.kind === 'event' ? 1 : 0),
+        },
+      }));
+    },
+    [],
+  );
+
+  const handleCombatStat = useCallback((stat: 'perfect_dodge' | 'ram' | 'hit_taken') => {
     setSaveData((prev) => ({
       ...prev,
-      currencies: {
-        shells: prev.currencies.shells + outcome.shells,
-        starIron: prev.currencies.starIron + outcome.starIron,
-        stories: prev.currencies.stories + outcome.stories,
+      stats: {
+        ...prev.stats,
+        perfectDodges: prev.stats.perfectDodges + (stat === 'perfect_dodge' ? 1 : 0),
+        ramsLanded: prev.stats.ramsLanded + (stat === 'ram' ? 1 : 0),
+        hitsTaken: prev.stats.hitsTaken + (stat === 'hit_taken' ? 1 : 0),
       },
-      renown: prev.renown + outcome.renown,
     }));
   }, []);
 
   const handleDockPort = useCallback(
     (islandId: string) => {
+      setChartOpen(false);
       setActivePortId(islandId);
       setSaveData((prev) => ({
         ...prev,
@@ -341,13 +409,21 @@ export default function App() {
     dispatchState('LEAVE_PORT');
   }, [dispatchState]);
 
-  const handleRestAndMeal = useCallback(() => {
-    setSaveData((prev) => {
-      const next: SaveDataV1 = { ...prev, mealBuff: 'warm_broth' };
-      syncSaveToCombat(next, true);
-      return next;
-    });
-  }, [syncSaveToCombat]);
+  const handleRestAndMeal = useCallback(
+    (mealId: MealBuffId = 'warm_broth', shellsCost = 0) => {
+      setSaveData((prev) => {
+        if (prev.currencies.shells < shellsCost) return prev;
+        const next: SaveDataV1 = {
+          ...prev,
+          currencies: { ...prev.currencies, shells: prev.currencies.shells - shellsCost },
+          mealBuff: mealId,
+        };
+        syncSaveToCombat(next, true);
+        return next;
+      });
+    },
+    [syncSaveToCombat],
+  );
 
   const handleBuyUpgrade = useCallback(
     (kind: 'hull' | 'gun' | 'lamp') => {
@@ -418,12 +494,72 @@ export default function App() {
     }
   }, [activePortId, dispatchState, launchCutscene]);
 
+  const handleRecruitCrew = useCallback(
+    (crewId: 'ilse' | 'pym') => {
+      setActivePortId(null);
+      dispatchState('LEAVE_PORT');
+      launchCutscene(crewId === 'ilse' ? 'ilse_joins' : 'pym_joins', false);
+    },
+    [dispatchState, launchCutscene],
+  );
+
+  const handleSetWaypoint = useCallback((wp: SaveWaypoint | null) => {
+    setSaveData((prev) => ({ ...prev, waypoint: wp }));
+  }, []);
+
+  const handleSelectBounty = useCallback((bountyId: string) => {
+    setSaveData((prev) => ({ ...prev, activeBountyId: bountyId }));
+  }, []);
+
+  const handleClaimBounty = useCallback(
+    (bountyId: string) => {
+      const def = BOUNTY_CONTRACTS.find((b) => b.id === bountyId);
+      if (!def) return;
+      setSaveData((prev) => {
+        if (prev.completedBounties.includes(bountyId)) return prev;
+        return {
+          ...prev,
+          completedBounties: [...prev.completedBounties, bountyId],
+          currencies: {
+            ...prev.currencies,
+            shells: prev.currencies.shells + def.rewardShells,
+            starIron: prev.currencies.starIron + def.rewardStarIron,
+          },
+          renown: prev.renown + def.rewardRenown,
+          logEntries: [...prev.logEntries.slice(-23), `Completed bounty: ${def.title}.`],
+        };
+      });
+    },
+    [],
+  );
+
+  const handleFishCaught = useCallback((fish: FishSpecies) => {
+    setSaveData((prev) => {
+      const isNew = !prev.fishLog.includes(fish.id);
+      return {
+        ...prev,
+        currencies: { ...prev.currencies, shells: prev.currencies.shells + fish.shells },
+        fishLog: isNew ? [...prev.fishLog, fish.id] : prev.fishLog,
+        stats: { ...prev.stats, fishCaught: prev.stats.fishCaught + 1 },
+        logEntries:
+          isNew && fish.rarity !== 'common'
+            ? [...prev.logEntries.slice(-23), `Caught rare ${fish.name}!`]
+            : prev.logEntries,
+      };
+    });
+  }, []);
+
+  const handleToggleChart = useCallback(() => {
+    setChartOpen((v) => !v);
+  }, []);
+
   const handleImportSave = useCallback(
     (imported: SaveDataV1) => {
       setSaveData(imported);
       syncSaveToCombat(imported, true);
+      appendLog('Restored voyage from save code.');
     },
-    [syncSaveToCombat],
+    [appendLog, syncSaveToCombat],
   );
 
   const handleReplayOpening = useCallback(() => {
@@ -603,6 +739,7 @@ export default function App() {
     handleTogglePause,
     handleToggleMute,
     handleToggleSettings,
+    handleToggleChart,
     handleCycleCamera,
     handleCycleTime,
     handleCycleWeather,
@@ -622,6 +759,7 @@ export default function App() {
       handleTogglePause,
       handleToggleMute,
       handleToggleSettings,
+      handleToggleChart,
       handleCycleCamera,
       handleCycleTime,
       handleCycleWeather,
@@ -659,6 +797,9 @@ export default function App() {
             break;
           case 'toggle_settings':
             h.handleToggleSettings();
+            break;
+          case 'toggle_chart':
+            h.handleToggleChart();
             break;
           case 'cycle_camera':
             h.handleCycleCamera();
@@ -720,10 +861,12 @@ export default function App() {
             cutscenePlayerRef={cutscenePlayerRef}
             cutsceneSkipHoldRef={cutsceneSkipHoldRef}
             hoarfatherFreed={saveData.hoarfatherFreed}
+            waypoint={saveData.waypoint}
             onHudUpdate={setHud}
             onCutsceneSnapshot={setCineSnapshot}
             onCutsceneGameEvents={handleCutsceneGameEvents}
             onWorldReward={handleWorldReward}
+            onCombatStat={handleCombatStat}
             onRequestCutscene={(id) => launchCutscene(id, false)}
             onAimLockChange={setAimLocked}
             onCombatStateChange={handleCombatStateChange}
@@ -769,7 +912,24 @@ export default function App() {
             onToggleSettings={handleToggleSettings}
             onReplayOpening={handleReplayOpening}
             onDockPort={handleDockPort}
+            onOpenChart={handleToggleChart}
             onTouchControl={handleTouchControl}
+          />
+        )}
+
+        {sceneReady && chartOpen && (gameState === 'sailing' || gameState === 'combat') && (
+          <ChartModal
+            save={saveData}
+            playerX={hud.world?.playerX ?? 0}
+            playerZ={hud.world?.playerZ ?? 0}
+            playerHeadingDeg={hud.headingDeg}
+            activeEventPos={hud.world?.activeEventPos ?? null}
+            onClose={() => setChartOpen(false)}
+            onSetWaypoint={handleSetWaypoint}
+            onClaimBounty={handleClaimBounty}
+            onSelectBounty={handleSelectBounty}
+            onFishCaught={handleFishCaught}
+            onReplayCutscene={(id) => launchCutscene(id, false)}
           />
         )}
 
@@ -781,6 +941,7 @@ export default function App() {
             onRestAndMeal={handleRestAndMeal}
             onBuyUpgrade={handleBuyUpgrade}
             onTriggerOddity={handleTriggerOddity}
+            onRecruitCrew={handleRecruitCrew}
             onImportSave={handleImportSave}
           />
         )}
@@ -829,7 +990,7 @@ export default function App() {
           />
         )}
 
-        {sceneReady && devMode && gameState !== 'cutscene' && gameState !== 'port' && (
+        {sceneReady && devMode && !chartOpen && gameState !== 'cutscene' && gameState !== 'port' && (
           <DevPanel
             gameState={gameState}
             perf={perf}

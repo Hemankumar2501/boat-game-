@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Anchor, ArrowLeft, Compass, Hammer, Sparkles, Utensils } from 'lucide-react';
+import { MEALS_MENU, type MealDef } from '../game/progression/activities';
 import {
   exportSaveCode,
   getMaxHullFromUpgrades,
   getUpgradeCost,
   importSaveCode,
+  type MealBuffId,
   type SaveDataV1,
 } from '../game/save/saveSystem';
 import type { IslandDef } from '../game/world/shiverglassReach';
@@ -13,9 +15,10 @@ interface PortScreenProps {
   island: IslandDef;
   save: SaveDataV1;
   onLeave: () => void;
-  onRestAndMeal: () => void;
+  onRestAndMeal: (mealId?: MealBuffId, shellsCost?: number) => void;
   onBuyUpgrade: (kind: 'hull' | 'gun' | 'lamp') => void;
   onTriggerOddity: () => void;
+  onRecruitCrew?: (id: 'ilse' | 'pym') => void;
   onImportSave: (data: SaveDataV1) => void;
 }
 
@@ -32,12 +35,15 @@ export function PortScreen({
   onRestAndMeal,
   onBuyUpgrade,
   onTriggerOddity,
+  onRecruitCrew,
   onImportSave,
 }: PortScreenProps) {
   const [tab, setTab] = useState<PortTab>('tavern');
   const [importText, setImportText] = useState('');
   const [saveMessage, setSaveMessage] = useState('');
   const hasBran = save.crewJoined.includes('bran');
+  const hasIlse = save.crewJoined.includes('ilse');
+  const hasPym = save.crewJoined.includes('pym');
   const oddityDone = save.visitedOddities.includes(island.id);
 
   const tabs: Array<{ id: PortTab; label: string; icon: typeof Utensils }> = [
@@ -174,23 +180,60 @@ export function PortScreen({
         {/* Body */}
         <div className="p-4 sm:p-5 text-sm text-white/90 min-h-[190px]">
           {tab === 'tavern' && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="max-w-md">
-                <h3 className="font-display text-2xl text-[#f4d498]">The Dry Lantern</h3>
-                <p className="text-xs text-white/75 mt-1 leading-relaxed">
-                  {hasBran
-                    ? 'Bran is polishing cannonballs by the hearth, naming each one before wrapping it in tallow.'
-                    : 'Hot salted kelp broth steams behind the counter. Repairs your hull fully and grants +10% cannon punch.'}
-                </p>
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-2xl text-[#f4d498]">The Dry Lantern</h3>
+                  <p className="text-xs text-white/75 mt-0.5">
+                    {hasPym
+                      ? 'Mother Pym guards her iron stove with a brass ladle.'
+                      : hasBran
+                        ? 'Bran is polishing cannonballs by the hearth, naming each one.'
+                        : 'Warm hearth & salted broth restore your hull before setting out.'}
+                  </p>
+                </div>
+                {!hasPym && onRecruitCrew && (
+                  <button
+                    type="button"
+                    data-testid="recruit-pym-btn"
+                    onClick={() => onRecruitCrew('pym')}
+                    className="px-4 py-2 rounded-md bg-amber-500/90 hover:bg-amber-400 text-[#1b1204] text-xs font-semibold uppercase tracking-wider cursor-pointer shrink-0"
+                  >
+                    Talk to Mother Pym
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                data-testid="port-rest-btn"
-                onClick={onRestAndMeal}
-                className="px-5 py-2.5 rounded-md bg-emerald-500/90 hover:bg-emerald-400 text-[#052018] font-semibold text-xs uppercase tracking-wider cursor-pointer shrink-0"
-              >
-                Rest &amp; Warm Broth (Free)
-              </button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {MEALS_MENU.map((m: MealDef) => {
+                  const locked = m.requiresPym && !hasPym;
+                  const canBuy = !locked && save.currencies.shells >= m.shellsCost;
+                  const active = save.mealBuff === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={!canBuy}
+                      onClick={() => onRestAndMeal(m.id, m.shellsCost)}
+                      className={`text-left rounded-md border p-2.5 transition-colors ${
+                        active
+                          ? 'bg-emerald-500/20 border-emerald-400/70'
+                          : canBuy
+                            ? 'bg-black/25 border-white/15 hover:border-[#f4d498]/60 cursor-pointer'
+                            : 'bg-black/20 border-white/10 opacity-50 cursor-not-allowed'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#f4d498]">
+                        <span>{m.name}</span>
+                        <span className="font-mono text-[10px]">
+                          {locked ? 'Pym' : m.shellsCost === 0 ? 'Free' : `${m.shellsCost} Sh`}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-white/75 mt-1">{m.effect}</p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -298,20 +341,32 @@ export function PortScreen({
                 </h3>
                 <p className="text-xs text-white/80 mt-1 leading-relaxed">{island.oddityBody}</p>
               </div>
-              <button
-                type="button"
-                data-testid="port-oddity-btn"
-                onClick={onTriggerOddity}
-                className="px-5 py-2.5 rounded-md bg-[#f4d498] hover:bg-[#fae2b3] text-[#0a2239] font-semibold text-xs uppercase tracking-wider cursor-pointer shrink-0"
-              >
-                {island.id === 'beaconhold'
-                  ? hasBran
-                    ? 'Visit Tower Lamp'
-                    : 'Answer the Lamp'
-                  : oddityDone
-                    ? 'Honk Again'
-                    : 'Greet Mayor Honk'}
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="port-oddity-btn"
+                  onClick={onTriggerOddity}
+                  className="px-5 py-2.5 rounded-md bg-[#f4d498] hover:bg-[#fae2b3] text-[#0a2239] font-semibold text-xs uppercase tracking-wider cursor-pointer shrink-0"
+                >
+                  {island.id === 'beaconhold'
+                    ? hasBran
+                      ? 'Visit Tower Lamp'
+                      : 'Answer the Lamp'
+                    : oddityDone
+                      ? 'Honk Again'
+                      : 'Greet Mayor Honk'}
+                </button>
+                {!hasIlse && onRecruitCrew && (
+                  <button
+                    type="button"
+                    data-testid="recruit-ilse-btn"
+                    onClick={() => onRecruitCrew('ilse')}
+                    className="px-4 py-2.5 rounded-md border border-sky-300/50 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 font-semibold text-xs uppercase tracking-wider cursor-pointer shrink-0"
+                  >
+                    Meet Ilse Quill
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

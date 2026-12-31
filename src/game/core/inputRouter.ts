@@ -5,6 +5,7 @@ export type InputAction =
   | 'toggle_pause'
   | 'toggle_mute'
   | 'toggle_settings'
+  | 'toggle_chart'
   | 'cycle_camera'
   | 'cycle_time'
   | 'cycle_weather'
@@ -74,6 +75,8 @@ export function resolveKeyDownAction(
       return 'toggle_mute';
     case 'KeyH':
       return 'toggle_settings';
+    case 'KeyJ':
+      return 'toggle_chart';
     case 'KeyC':
       return 'cycle_camera';
     case 'KeyV':

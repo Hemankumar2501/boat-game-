@@ -13,6 +13,7 @@ test('input router routes keys strictly by GameState', () => {
   assert.equal(resolveKeyDownAction('KeyQ', 'combat', false), 'fire_port');
   assert.equal(resolveKeyDownAction('KeyE', 'combat', false), 'fire_starboard');
   assert.equal(resolveKeyDownAction('KeyC', 'sailing', false), 'cycle_camera');
+  assert.equal(resolveKeyDownAction('KeyJ', 'sailing', false), 'toggle_chart');
   assert.equal(resolveKeyDownAction('KeyF', 'paused', false), null);
   assert.equal(resolveKeyDownAction('Escape', 'paused', false), 'toggle_pause');
   assert.equal(resolveKeyDownAction('KeyR', 'gameover', false), 'repair');

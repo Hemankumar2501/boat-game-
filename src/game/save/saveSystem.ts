@@ -24,6 +24,23 @@ export interface ShipUpgrades {
   lampLevel: number; // 0..3 (wider lantern range)
 }
 
+export type MealBuffId = 'warm_broth' | 'storm_chowder' | 'starlight_stew';
+
+export interface PlayerStats {
+  floesShattered: number;
+  eventsCompleted: number;
+  fishCaught: number;
+  perfectDodges: number;
+  ramsLanded: number;
+  hitsTaken: number;
+}
+
+export interface SaveWaypoint {
+  x: number;
+  z: number;
+  label: string;
+}
+
 export interface SaveDataV1 {
   version: typeof SAVE_SCHEMA_VERSION;
   updatedAt: number;
@@ -37,8 +54,14 @@ export interface SaveDataV1 {
   visitedOddities: string[];
   hoarfatherFreed: boolean;
   upgrades: ShipUpgrades;
-  mealBuff: 'warm_broth' | null;
+  mealBuff: MealBuffId | null;
   lastPortId: string | null;
+  stats: PlayerStats;
+  fishLog: string[];
+  activeBountyId: string | null;
+  completedBounties: string[];
+  logEntries: string[];
+  waypoint: SaveWaypoint | null;
 }
 
 export function createDefaultSave(captainName = 'Wren Halloway'): SaveDataV1 {
@@ -57,6 +80,19 @@ export function createDefaultSave(captainName = 'Wren Halloway'): SaveDataV1 {
     upgrades: { hullLevel: 0, gunLevel: 0, lampLevel: 0 },
     mealBuff: null,
     lastPortId: null,
+    stats: {
+      floesShattered: 0,
+      eventsCompleted: 0,
+      fishCaught: 0,
+      perfectDodges: 0,
+      ramsLanded: 0,
+      hitsTaken: 0,
+    },
+    fishLog: [],
+    activeBountyId: 'bounty_floes',
+    completedBounties: [],
+    logEntries: ['Set sail into Shiverglass Reach with one lit stern lamp.'],
+    waypoint: null,
   };
 }
 
@@ -128,6 +164,25 @@ export function migrateSave(raw: unknown): SaveDataV1 {
       ? (obj.upgrades as Record<string, unknown>)
       : {};
 
+  const statsObj =
+    obj.stats && typeof obj.stats === 'object' ? (obj.stats as Record<string, unknown>) : {};
+  const mealRaw = obj.mealBuff;
+  const mealBuff: MealBuffId | null =
+    mealRaw === 'warm_broth' || mealRaw === 'storm_chowder' || mealRaw === 'starlight_stew'
+      ? mealRaw
+      : null;
+
+  const rawWp =
+    obj.waypoint && typeof obj.waypoint === 'object'
+      ? (obj.waypoint as Record<string, unknown>)
+      : null;
+  const waypoint: SaveWaypoint | null =
+    rawWp && typeof rawWp.x === 'number' && typeof rawWp.z === 'number' && typeof rawWp.label === 'string'
+      ? { x: rawWp.x, z: rawWp.z, label: rawWp.label.slice(0, 32) }
+      : null;
+
+  const logEntries = cleanStringArray(obj.logEntries);
+
   return {
     version: SAVE_SCHEMA_VERSION,
     updatedAt: clampInt(obj.updatedAt, Date.now(), 0, 9999999999999),
@@ -152,8 +207,21 @@ export function migrateSave(raw: unknown): SaveDataV1 {
       gunLevel: clampInt(upgradesObj.gunLevel, 0, 0, 3),
       lampLevel: clampInt(upgradesObj.lampLevel, 0, 0, 3),
     },
-    mealBuff: obj.mealBuff === 'warm_broth' ? 'warm_broth' : null,
+    mealBuff,
     lastPortId: typeof obj.lastPortId === 'string' ? obj.lastPortId : null,
+    stats: {
+      floesShattered: clampInt(statsObj.floesShattered, 0),
+      eventsCompleted: clampInt(statsObj.eventsCompleted, 0),
+      fishCaught: clampInt(statsObj.fishCaught, 0),
+      perfectDodges: clampInt(statsObj.perfectDodges, 0),
+      ramsLanded: clampInt(statsObj.ramsLanded, 0),
+      hitsTaken: clampInt(statsObj.hitsTaken, 0),
+    },
+    fishLog: cleanStringArray(obj.fishLog),
+    activeBountyId: typeof obj.activeBountyId === 'string' ? obj.activeBountyId : 'bounty_floes',
+    completedBounties: cleanStringArray(obj.completedBounties),
+    logEntries: logEntries.length > 0 ? logEntries.slice(-24) : base.logEntries,
+    waypoint,
   };
 }
 
@@ -241,7 +309,14 @@ export function getMaxHullFromUpgrades(upgrades: ShipUpgrades): number {
 
 export function getDamageMultiplierFromSave(save: SaveDataV1): number {
   const gunMul = 1 + save.upgrades.gunLevel * 0.18;
-  const mealMul = save.mealBuff === 'warm_broth' ? 1.1 : 1.0;
+  const mealMul =
+    save.mealBuff === 'starlight_stew'
+      ? 1.22
+      : save.mealBuff === 'storm_chowder'
+        ? 1.15
+        : save.mealBuff === 'warm_broth'
+          ? 1.1
+          : 1.0;
   return gunMul * mealMul;
 }
 

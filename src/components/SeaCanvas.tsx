@@ -36,6 +36,7 @@ import { createPerfMonitor, type PerfSnapshot } from '../game/core/perfMonitor';
 import { isPlayableState, type GameState } from '../game/core/stateMachine';
 import { COMBAT_CONFIG } from '../game/combat/combatConfig';
 import {
+  applyProgressionToCombat,
   attemptPerfectReload,
   buildCombatHudSnapshot,
   createInitialCombatState,
@@ -49,6 +50,19 @@ import {
   toggleMonsterSpawner,
   triggerBellOrHorn,
 } from '../game/combat/combatEngine';
+import {
+  createEventDirector,
+  pickNextEventId,
+  spawnWorldEvent,
+  stepEventDirector,
+  type EventRewardOutcome,
+} from '../game/events/eventDirector';
+import {
+  computeCompassMarker,
+  createShiverglassFloes,
+  SHIVERGLASS_ISLANDS,
+} from '../game/world/shiverglassReach';
+import { createShiverglassScene } from '../render/world/shiverglassScene';
 import { loadIceCreatureModel } from '../game/iceCreatureLoader';
 import { createBoatCannon, createMonsterVisualSystem } from '../game/monsterModel';
 import { loadVocShipModel, VOC_SHIP_CONFIG, type VocShipRig } from '../game/vocShipLoader';
@@ -89,6 +103,8 @@ export interface SeaCanvasHandle {
   fireStarboard: () => void;
   setTouchRepair: (holding: boolean) => void;
   fillResolve: () => void;
+  triggerNextEvent: () => void;
+  syncProgression: (opts: { maxHp: number; reloadMul: number; damageMul: number; restoreFullHp?: boolean }) => void;
   repairBoat: () => void;
   resetOrbit: () => void;
   unlockAudio: () => void;
@@ -105,9 +121,12 @@ export interface SeaCanvasProps {
   inputRouterRef: React.MutableRefObject<InputRouter | null>;
   cutscenePlayerRef?: React.MutableRefObject<CutscenePlayer>;
   cutsceneSkipHoldRef?: React.MutableRefObject<boolean>;
+  hoarfatherFreed?: boolean;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onCutsceneSnapshot?: (snapshot: CutsceneSnapshot) => void;
   onCutsceneGameEvents?: (events: GameEvent[]) => void;
+  onWorldReward?: (outcome: EventRewardOutcome) => void;
+  onRequestCutscene?: (id: string) => void;
   onAimLockChange?: (locked: boolean) => void;
   onCombatStateChange?: (monsterActive: boolean, boatSunk: boolean) => void;
   onPerfUpdate?: (snapshot: PerfSnapshot) => void;
@@ -169,11 +188,17 @@ export function SeaCanvas(props: SeaCanvasProps) {
     onHudUpdate: props.onHudUpdate,
     onCutsceneSnapshot: props.onCutsceneSnapshot,
     onCutsceneGameEvents: props.onCutsceneGameEvents,
+    onWorldReward: props.onWorldReward,
+    onRequestCutscene: props.onRequestCutscene,
     onAimLockChange: props.onAimLockChange,
     onCombatStateChange: props.onCombatStateChange,
     onPerfUpdate: props.onPerfUpdate,
     onSceneReady: props.onSceneReady,
   });
+  const hoarfatherFreedRef = useRef(Boolean(props.hoarfatherFreed));
+  useEffect(() => {
+    hoarfatherFreedRef.current = Boolean(props.hoarfatherFreed);
+  }, [props.hoarfatherFreed]);
 
   useEffect(() => {
     stateRef.current = props.gameState;
@@ -208,6 +233,8 @@ export function SeaCanvas(props: SeaCanvasProps) {
       onHudUpdate: props.onHudUpdate,
       onCutsceneSnapshot: props.onCutsceneSnapshot,
       onCutsceneGameEvents: props.onCutsceneGameEvents,
+      onWorldReward: props.onWorldReward,
+      onRequestCutscene: props.onRequestCutscene,
       onAimLockChange: props.onAimLockChange,
       onCombatStateChange: props.onCombatStateChange,
       onPerfUpdate: props.onPerfUpdate,
@@ -420,6 +447,14 @@ export function SeaCanvas(props: SeaCanvasProps) {
     const rain = createRainSystem(isSoftwareGl);
     scene.add(rain.group);
 
+    // Phase 3: Shiverglass Reach 3D islands, instanced drifting ice floes, aurora & event beacons
+    const floes = createShiverglassFloes();
+    const shiverglass = createShiverglassScene(floes);
+    scene.add(shiverglass.group);
+    const eventDirector = createEventDirector(62);
+    let sanctumRevealTriggered = false;
+    let freedCutsceneTriggered = false;
+
     if (!isSoftwareGl) {
       try {
         renderer.compile(scene, camera);
@@ -508,6 +543,61 @@ export function SeaCanvas(props: SeaCanvasProps) {
       }
     };
 
+    const buildWorldHud = () => {
+      const compassMarkers = SHIVERGLASS_ISLANDS.map((isl) =>
+        computeCompassMarker(
+          isl.id,
+          isl.name,
+          isl.kind === 'frost_shrine' ? 'bell' : 'island',
+          isl.x,
+          isl.z,
+          boat.x,
+          boat.z,
+          boat.heading,
+          isl.colorHex,
+        ),
+      );
+      if (eventDirector.activeEvent) {
+        compassMarkers.push(
+          computeCompassMarker(
+            eventDirector.activeEvent.id,
+            eventDirector.activeEvent.label,
+            'event',
+            eventDirector.activeEvent.x,
+            eventDirector.activeEvent.z,
+            boat.x,
+            boat.z,
+            boat.heading,
+            '#34d399',
+          ),
+        );
+      }
+
+      let nearbyPortId: string | null = null;
+      let nearbyPortName: string | null = null;
+      for (const isl of SHIVERGLASS_ISLANDS) {
+        if (!isl.hasPort) continue;
+        if (Math.hypot(boat.x - isl.x, boat.z - isl.z) <= isl.dockRadius) {
+          nearbyPortId = isl.id;
+          nearbyPortName = isl.name;
+          break;
+        }
+      }
+
+      return {
+        compassMarkers,
+        nearbyPortId,
+        nearbyPortName,
+        activeEventLabel: eventDirector.activeEvent?.label ?? null,
+        activeEventHint: eventDirector.activeEvent?.hint ?? null,
+        activeEventDistance: eventDirector.activeEvent
+          ? Math.round(Math.hypot(eventDirector.activeEvent.x - boat.x, eventDirector.activeEvent.z - boat.z))
+          : null,
+        rewardBanner: eventDirector.lastRewardBanner,
+        rewardBannerAlpha: Math.min(1, eventDirector.lastRewardTimer / 0.6),
+      };
+    };
+
     const pushHudNow = () => {
       const snap = computeHudSnapshot(
         boat,
@@ -518,6 +608,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
         weather.visibilityMeters,
       );
       snap.combat = buildCombatHudSnapshot(combat, boat);
+      snap.world = buildWorldHud();
       callbacksRef.current.onHudUpdate(snap);
       syncCombatState();
     };
@@ -685,6 +776,25 @@ export function SeaCanvas(props: SeaCanvasProps) {
       },
       fillResolve: () => {
         combat.resolve = COMBAT_CONFIG.resolveMax;
+        pushHudNow();
+      },
+      triggerNextEvent: () => {
+        const nextId = pickNextEventId(
+          eventDirector,
+          WEATHER_PRESETS[weather.activePreset].label,
+          timeOfDayRef.current === 'night',
+        );
+        const ev = spawnWorldEvent(eventDirector, nextId, boat.x, boat.z, boat.heading);
+        eventDirector.lastRewardBanner = `${ev.label} Ahead!`;
+        eventDirector.lastRewardTimer = 3.0;
+        pushHudNow();
+      },
+      syncProgression: (opts) => {
+        applyProgressionToCombat(combat, opts);
+        if (opts.restoreFullHp) {
+          combat.boatHp = combat.boatMaxHp;
+          combat.boatSunk = false;
+        }
         pushHudNow();
       },
       repairBoat,
@@ -907,8 +1017,96 @@ export function SeaCanvas(props: SeaCanvasProps) {
                   repairHeld,
                   bowChargeHeld,
                 });
+
+          // Drift & shatter ice floes in Shiverglass Reach
+          for (let fi = 0; fi < floes.length; fi++) {
+            const f = floes[fi];
+            if (f.shattered) {
+              f.respawnTimer -= fixedDt;
+              if (f.respawnTimer <= 0) f.shattered = false;
+              continue;
+            }
+            f.x += f.driftVx * fixedDt;
+            f.z += f.driftVz * fixedDt;
+            const dFloe = Math.hypot(boat.x - f.x, boat.z - f.z);
+            if (isPlayable && dFloe < f.radius + 3.2) {
+              const speedKt = Math.abs(boat.speed) * 1.94384;
+              if (speedKt >= 16) {
+                f.shattered = true;
+                f.respawnTimer = 45;
+                combat.resolve = Math.min(COMBAT_CONFIG.resolveMax, combat.resolve + 8);
+                audio.playMeteorSplash();
+                callbacksRef.current.onWorldReward?.({
+                  type: 'completed',
+                  shells: 6,
+                  starIron: 0,
+                  stories: 0,
+                  renown: 2,
+                  resolveGain: 8,
+                  hullDamage: 0,
+                  hullHeal: 0,
+                  banner: 'Ice Floe Shattered! +6 Shells',
+                });
+              } else {
+                const nx = (boat.x - f.x) / Math.max(0.1, dFloe);
+                const nz = (boat.z - f.z) / Math.max(0.1, dFloe);
+                boat.x += nx * 1.4;
+                boat.z += nz * 1.4;
+                boat.speed *= 0.65;
+              }
+            }
+          }
+
+          // Encounter director + Sanctum Hoarfather trigger during sailing
+          if (curState === 'sailing') {
+            const evOutcome = stepEventDirector(
+              eventDirector,
+              boat.x,
+              boat.z,
+              boat.heading,
+              boat.bracing,
+              fixedDt,
+              false,
+              WEATHER_PRESETS[weather.activePreset].label,
+              timeOfDayRef.current === 'night',
+            );
+            if (evOutcome.type !== 'none' && evOutcome.type !== 'expired') {
+              if (evOutcome.resolveGain > 0) {
+                combat.resolve = Math.min(COMBAT_CONFIG.resolveMax, combat.resolve + evOutcome.resolveGain);
+              }
+              if (evOutcome.hullDamage > 0) {
+                combat.boatHp = Math.max(1, combat.boatHp - evOutcome.hullDamage);
+                combat.hitVignetteTimer = 0.55;
+                audio.playBoatHit();
+              } else if (evOutcome.hullHeal > 0) {
+                combat.boatHp = Math.min(combat.boatMaxHp, combat.boatHp + evOutcome.hullHeal);
+                audio.playRepairChime();
+              } else {
+                audio.playPerfectReload();
+              }
+              callbacksRef.current.onWorldReward?.(evOutcome);
+            }
+
+            if (!hoarfatherFreedRef.current && !sanctumRevealTriggered && combat.phase === 'inactive') {
+              const sanctum = SHIVERGLASS_ISLANDS.find((i) => i.id === 'glass_sanctum');
+              if (sanctum && Math.hypot(boat.x - sanctum.x, boat.z - sanctum.z) <= sanctum.dockRadius) {
+                sanctumRevealTriggered = true;
+                callbacksRef.current.onRequestCutscene?.('hoarfather_reveal');
+              }
+            }
+          }
+
           if (combatEvents.length > 0) {
             playCombatEventsAudio(audio, combatEvents);
+            if (
+              !freedCutsceneTriggered &&
+              combatEvents.some((ev) => ev.type === 'boss_freed')
+            ) {
+              freedCutsceneTriggered = true;
+              window.setTimeout(() => {
+                callbacksRef.current.onRequestCutscene?.('hoarfather_freed');
+              }, 900);
+            }
             monsterVisuals.update(
               combat,
               combatEvents,
@@ -1017,6 +1215,18 @@ export function SeaCanvas(props: SeaCanvasProps) {
 
         // Update bow spray & transom whitewater particles
         spray.update(boat, simTime, dt, activeSeaPreset, atmo.waterFoamColor, vocHullScale);
+
+        // Update Shiverglass Reach islands, aurora, floes, events & 3-phase boss props
+        shiverglass.update(
+          simTime,
+          dt,
+          floes,
+          eventDirector.activeEvent,
+          combat,
+          curAmp,
+          curWaveSpd,
+          timeOfDayRef.current === 'night' || timeOfDayRef.current === 'sunset',
+        );
 
         // Update wind-driven 3D rain streaks & wave splashes
         rain.update(
@@ -1499,6 +1709,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
           weather.visibilityMeters,
         );
         snap.combat = buildCombatHudSnapshot(combat, boat);
+        snap.world = buildWorldHud();
         callbacksRef.current.onHudUpdate(snap);
       }
 
@@ -1530,6 +1741,7 @@ export function SeaCanvas(props: SeaCanvasProps) {
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       props.handleRef.current = null;
       audio.dispose();
+      shiverglass.dispose();
       rain.dispose();
       spray.dispose();
       monsterVisuals.dispose();

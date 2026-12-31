@@ -372,6 +372,8 @@ export function OceanCanvas2D(props: SeaCanvasProps) {
         combat.resolve = COMBAT_CONFIG.resolveMax;
         pushHudNow();
       },
+      triggerNextEvent: () => {},
+      syncProgression: () => {},
       repairBoat,
       resetOrbit: () => {},
       unlockAudio: () => audio.unlock(),

@@ -60,6 +60,7 @@ interface MaritimeHudProps {
   onToggleMute: () => void;
   onToggleSettings: () => void;
   onReplayOpening?: () => void;
+  onDockPort?: (islandId: string) => void;
   onTouchControl: (throttle: number, steer: number, boost: boolean, brace?: boolean) => void;
 }
 
@@ -341,15 +342,39 @@ export function MaritimeHud(props: MaritimeHudProps) {
         <span className="inline-flex items-center gap-1.5 text-sky-200 truncate">
           <Skull className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
           The Hoarfather
+          {p1 && (
+            <span className="text-[9px] font-mono text-[#f4d498] font-normal ml-0.5">
+              P{p1.bossStage}
+            </span>
+          )}
         </span>
         <span className="font-mono text-white/85 tabular-nums shrink-0">
           {combat.monsterPhase === 'dead'
             ? 'DEFEATED'
             : combat.monsterPhase === 'despawning'
-              ? 'LEAVING'
+              ? 'FREED'
               : `${combat.monsterHp}/${combat.monsterMaxHp}`}
         </span>
       </div>
+
+      {p1 && p1.bossStage === 3 && (
+        <div className="w-full flex items-center justify-between gap-2 mt-1 text-[9px] font-mono uppercase tracking-wider text-amber-200">
+          <span>Harpoons</span>
+          <div className="flex gap-1">
+            {[0, 1, 2].map((idx) => (
+              <span
+                key={idx}
+                className={`w-3.5 h-1.5 rounded-sm border ${
+                  idx < p1.harpoonHits
+                    ? 'bg-emerald-400 border-emerald-200'
+                    : 'bg-[#fde047] border-yellow-100 animate-pulse'
+                }`}
+              />
+            ))}
+          </div>
+          <span>{p1.harpoonHits}/3</span>
+        </div>
+      )}
 
       <div
         className="w-full h-2.5 mt-1.5 rounded-sm bg-white/10 border border-white/15 overflow-hidden relative"
@@ -699,11 +724,50 @@ export function MaritimeHud(props: MaritimeHudProps) {
             )}
           </div>
 
-          {/* Center boss bar (single DOM node — col 2 on xl+, spans cleanly beneath header on <1280px) */}
-          {monsterVisible && (
+          {/* Center slot: Boss bar in combat, or compact Compass Ribbon during quiet sailing */}
+          {monsterVisible ? (
             <div className="order-3 xl:order-2 col-span-2 xl:col-span-1 flex justify-center min-w-0 mt-1 xl:mt-0">
               {bossBarContent}
             </div>
+          ) : (
+            hud.world && (
+              <div
+                data-testid="compass-ribbon"
+                className="order-3 xl:order-2 col-span-2 xl:col-span-1 flex flex-col items-center w-full min-w-0 mt-1 xl:mt-0"
+              >
+                <div className="relative w-full min-w-[240px] max-w-[340px] h-8 rounded-full bg-[rgba(7,22,38,0.72)] border border-[#f4d498]/35 overflow-hidden px-4 flex items-center justify-center">
+                  <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[#f4d498]/50 to-transparent" />
+                  <span className="text-[9px] font-mono text-white/35 tracking-[0.2em]">
+                    · · {hud.cardinal} · ·
+                  </span>
+                  {hud.world.compassMarkers.map((m) => {
+                    const clamped = Math.max(-75, Math.min(75, m.relativeDeg));
+                    const leftPct = 50 + (clamped / 75) * 44;
+                    return (
+                      <div
+                        key={m.id}
+                        title={`${m.label} (${m.distanceMeters}m)`}
+                        className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none"
+                        style={{ left: `${leftPct}%` }}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full border border-black/40"
+                          style={{ backgroundColor: m.color }}
+                        />
+                        <span className="text-[7px] font-mono text-white/85 leading-none mt-0.5 whitespace-nowrap">
+                          {m.distanceMeters < 999 ? `${m.distanceMeters}m` : ''}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {hud.world.activeEventLabel && (
+                  <div className="mt-1 px-2.5 py-0.5 rounded bg-[rgba(7,22,38,0.8)] border border-emerald-400/40 text-[10px] font-mono text-emerald-200 whitespace-nowrap">
+                    {hud.world.activeEventLabel} · {hud.world.activeEventDistance}m
+                  </div>
+                )}
+              </div>
+            )
           )}
 
           {/* Right: minimal utility buttons — ALWAYS inside viewport top-right! */}
@@ -904,6 +968,32 @@ export function MaritimeHud(props: MaritimeHudProps) {
           </div>
         )}
       </div>
+
+      {/* Nearby harbor Dock prompt pill */}
+      {isPlayable && !monsterActive && hud.world?.nearbyPortId && hud.world.nearbyPortName && props.onDockPort && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-28 lg:bottom-24 z-20 pointer-events-auto">
+          <button
+            type="button"
+            data-testid="dock-prompt-btn"
+            onClick={() => props.onDockPort?.(hud.world!.nearbyPortId!)}
+            className="px-5 py-2.5 rounded-full bg-[#f4d498] hover:bg-[#fae2b3] text-[#0a2239] font-semibold text-xs uppercase tracking-[0.14em] shadow-[0_10px_28px_rgba(0,0,0,0.45)] cursor-pointer whitespace-nowrap"
+          >
+            Dock at {hud.world.nearbyPortName}
+          </button>
+        </div>
+      )}
+
+      {/* World event reward toast */}
+      {isPlayable && hud.world && hud.world.rewardBannerAlpha > 0.02 && hud.world.rewardBanner && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 top-28 xl:top-20 pointer-events-none z-20"
+          style={{ opacity: hud.world.rewardBannerAlpha }}
+        >
+          <div className="px-4 py-1.5 rounded-full bg-emerald-950/90 border border-emerald-400/60 text-emerald-100 text-xs font-semibold tracking-wider uppercase shadow-[0_8px_24px_rgba(0,0,0,0.4)] whitespace-nowrap">
+            {hud.world.rewardBanner}
+          </div>
+        </div>
+      )}
 
       {/* Center action callout pill */}
       {isPlayable && combat && combat.calloutAlpha > 0.02 && combat.calloutText && (

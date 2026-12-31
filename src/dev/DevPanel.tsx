@@ -22,6 +22,8 @@ interface DevPanelProps {
   cameraMode: CameraMode;
   onToggleMonster: () => void;
   onFillResolve: () => void;
+  onTriggerEvent: () => void;
+  onDockBeaconhold: () => void;
   onSeaStateChange: (s: SeaState) => void;
   onTimeOfDayChange: (t: TimeOfDay) => void;
   onWeatherModeChange: (w: WeatherMode) => void;
@@ -119,6 +121,31 @@ export function DevPanel(props: DevPanelProps) {
               className="py-2 px-2.5 rounded border text-[11px] font-mono font-semibold bg-sky-500/20 hover:bg-sky-500/30 border-sky-300/45 text-sky-200 cursor-pointer whitespace-nowrap"
             >
               Res 100
+            </button>
+          </div>
+
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              data-testid="dev-spawn-event-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onTriggerEvent();
+              }}
+              className="flex-1 py-1.5 px-2 rounded border text-[10px] font-mono font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-300/40 text-emerald-200 cursor-pointer"
+            >
+              Spawn Event
+            </button>
+            <button
+              type="button"
+              data-testid="dev-dock-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onDockBeaconhold();
+              }}
+              className="flex-1 py-1.5 px-2 rounded border text-[10px] font-mono font-semibold bg-amber-500/15 hover:bg-amber-500/25 border-amber-300/40 text-[#f4d498] cursor-pointer"
+            >
+              Dock Beaconhold
             </button>
           </div>
 
